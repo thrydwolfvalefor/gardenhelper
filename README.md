@@ -81,6 +81,9 @@ described in `CHANGELOG.md`.
 | `entities.lua` | Every garden NPC/object: name, zone, entity ID and the X/Y spot to walk to. `//gh pos` prints a ready-to-paste line. |
 | `characters.lua` | **Yours to edit.** Seed, fertilizer, node fertilizer, garden assistants and module switches, globally and per character. |
 | `ItemTable.lua` | **Yours to edit.** Inventory settings and one line per item (what to do with it). Ships empty (clean starter). To keep your own table safe from future releases, save it as e.g. `ItemTable_YourName.lua` and set `item_table = 'ItemTable_YourName.lua'` at the top of `characters.lua`. |
+| `ItemTable_Shadowhammer.lua` | The author's own item table (1200+ items), as a working example to look at or copy lines from. Not used unless `item_table` points at it, and `//gh update` never installs or changes it. |
+| `fast.lua` | Module: fast mode - the garden's menus answered with packets instead of key presses (`//gh fast`). |
+| `capture.lua` | Module: `//gh capture` packet log (`data/event_packets.log`) and the step timing of every `//gh full` (`data/timing.log`). |
 | `Mail.lua` | Created by the addon: tracks mail you sent that hasn't been received yet. |
 | `data/settings.xml` | Created by the addon: saved garden status per character. |
 | `memory_report.lua` | Created by `//gh memory`: the memory check reports, one block per run. |
@@ -295,6 +298,17 @@ shows which file is in use.
 - `//gh stop` (or `abort`) - stops at the next safe point, never mid-menu. Zoning, logging out
   or unloading also stops.
 - `//gh debug on|off` - extra logging (saved).
+- `//gh fast on|off|status` - fast mode (default on): furrows, vein, grove, pond, net, flotsam, node fertilizers,
+  the moogle shop, crystal trades, the Mog Dinghies and the arrival wait are done with packets instead of menu key
+  presses - no menus on screen, much shorter waits. Anything unexpected falls back to the keys for that step.
+  Arriving in the garden, it goes as soon as the zone-in packets show the garden is loaded (no fixed 45s wait
+  and no Green Thumb Moogle target check - `fast_arrival_skip_moogle_check`).
+  `//gh fast <step> on|off` turns one step off (arrival, furrow, vein, grove, pond, net, flotsam, nodefert, sell,
+  crystals, dinghy, books, gtmexit). The book trip leaves the garden through the Green Thumb Moogle.
+- `//gh capture on|off|status` - log every garden menu packet, chat line and key press to
+  `data/event_packets.log` (research for a faster packet-based mode; stays on until `off`).
+  `//gh capture mark <note>` adds a note line. Every `//gh full` ends with a `Timing:` line (time per step),
+  also kept in `data/timing.log`.
 - `//gh pos` - your X/Y and your target's, plus an `entities.lua` line.
 - `//gh reloadstatus` - re-read `data/settings.xml`.
 - `//gh memory` - memory used by every loaded addon (Windower's `//lua memory`), most on top, with the
@@ -325,15 +339,16 @@ shows which file is in use.
 | `gc_at_end_of_full` | true | Full Lua garbage collection (GardenHelper's own memory) at the end of every `//gh full` and before `//gh memory`. |
 | `crystals_full_threshold` | 1 | `//gh full` trades crystals when holding more than this many of one. |
 | `approach_lock_on_key` | `'numpad*'` | Your Lock On key - only used when an entity has no X/Y in `entities.lua`. |
-| `mail_step_delay_seconds`, `sell_item_delay_seconds` | 1 | Raise on a slow PC or connection. |
-| `mail_after_send_wait_seconds` | 3 | Pause after each stack is sent, so it clears from the outbox before the next one. |
+| `mail_step_delay_seconds` | 0.4 | Pause between Delivery Box steps (each step already waits for the server). Raise on a slow PC or connection. |
+| `sell_item_delay_seconds` | 1 | Most it waits for the shop to confirm a sale. |
+| `mail_after_send_wait_seconds` | 1 | Pause after each stack is sent, so it clears from the outbox before the next one. |
 | `mail_after_confirm_wait_seconds` | 3 | After clearing stacks the receivers took, pause before reading the free outbox slots. |
 | `mail_outbox_clear_timeout_seconds` | 60 | Before filling the outbox, wait (re-reading it every `mail_outbox_clear_poll_seconds`, 1) until every stack the receivers took has really left - they clear one slot at a time, even when the game confirmed them by itself. |
 | `mail_outbox_stable_seconds` | 5 | Slots still in use that haven't changed for this long are sent mail nobody has picked up yet - stop waiting and use the free ones. |
 | `mail_set_retries`, `mail_set_retry_wait_seconds` | 3, 3 | A stack the outbox refuses (slot still clearing) is retried after the wait and another outbox clear. |
 | `mail_send_retries` | 3 | A Send the server refuses ("Communications seem to be congested") is retried the same way; the stack stays in its slot meanwhile. |
 | `mail_open_retries`, `mail_open_retry_wait_seconds` | 2, 5 | A Delivery Box that won't open ("Please try again in a little while") is tried again after the wait. |
-| `mail_before_close_wait_seconds` | 5 | Before closing a Delivery Box that sent something (and before a logout right after). Raise all three on a slow connection. |
+| `mail_before_close_wait_seconds` | 2 | Before closing a Delivery Box that sent something (and before a logout right after). Raise all three on a slow connection. |
 | `mail_open_timeout_seconds` | 10 | Max wait for the Delivery Box to open. A failed open is closed anyway, in case the box opens late. |
 | `mail_open_quiet_seconds` | 1 | After the Delivery Box opens, move on once no box packet has come in for this long (never longer than `mail_open_settle_seconds`, 3). Raise on a slow connection. |
 | `refresh_findall_after_pass` | true | `//findall` after the final sell. |

@@ -265,3 +265,37 @@ History of inv.lua v1.0.0 - v1.2.0 (while it lived in the MuleLogger folder). It
 - Untested live.
 - Backup: backup/inv v4.17.0 2026-11-21.lua, backup/CHANGELOG-inv v4.17.0 2026-11-21.md, backup/ItemTable 2026-11-21.lua,
   backup/ItemTable_Shadowhammer 2026-11-21.lua.
+
+## v4.18.0 (2026-12-01) - No Delivery items / result BB (Mark)
+
+- Mark: Woodvf's send step said "outbox slot 4 not ready (result BB) - waiting for the outbox to clear" three times
+  (~50s) and then "Chukwa's Egg could not be put in the outbox (result BB); outbox full". The outbox wasn't full:
+  Chukwa's Egg (2933) has resource flags 0x3044 - 0x2000 No Delivery - so the game refuses it every time. The other
+  stacks mailed fine into the same slot right after.
+- A Set answered with result BB is now not retried (BB = the item is refused).
+- `inv_send` skips items flagged No Delivery (0x2000) unless they are also Mail to Account (0x0010), with one error
+  line: give it another action than "send" (e.g. "save" with store_bag) in the item table.
+- Backup: backup/inv v4.17.1 2026-12-01.lua, backup/CHANGELOG-inv v4.17.1 2026-12-01.md.
+
+## v4.19.0 (2026-12-01) - Faster selling (Mark: review of the Smithvf run)
+
+- Smithvf: 28 stacks sold in 19s - a flat `sell_item_delay_seconds` (1s) after every 0x084/0x085. The shop answers
+  each sale with 0x03D in ~0.3s; now the next stack goes as soon as that answer is in, plus
+  `sell_item_min_gap_seconds` (0.25). `sell_item_delay_seconds` is now only the most it waits for the answer.
+- GardenHelper.lua `inventory_step_gap_seconds` 2 -> 0.5 (the pause between sell, drop, pop, send, rec, org).
+- Backup: backup/inv v4.18.0 2026-12-01.lua, backup/CHANGELOG-inv v4.18.0 2026-12-01.md.
+
+## v4.20.0 (2026-12-01) - Faster mail (Mark: Cookvf mail capture)
+
+- Outbox clear waits only for the slots a Confirm emptied this box session (ours or the game's own), then treats what
+  is left as sent mail not picked up yet - no 5s stable wait (which took ~14s real). Fallback unchanged, in real seconds;
+  `mail_outbox_confirm_tracking = false` turns the new rule off.
+- `last_send_epoch` is set at each successful Send, so rec's wait counts from the last Send.
+- Faster defaults in GardenHelper.lua v2.43.0 (see its changelog).
+- Backup: backup/inv v4.19.0 2026-12-01.lua, backup/CHANGELOG-inv v4.19.0 2026-12-01.md.
+
+## v4.21.0 (2026-12-01) - before_rec hook (Mark)
+
+- `M.before_rec`: a function the host sets runs once right before the rec step (GardenHelper v2.45.0: RoE + Unity
+  chat between mail send and rec). Cleared when used; no rec step = left for the host to run.
+- Backup: backup/inv v4.20.0 2026-12-01.lua, backup/CHANGELOG-inv v4.20.0 2026-12-01.md.

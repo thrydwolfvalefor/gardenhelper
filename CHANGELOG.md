@@ -4252,3 +4252,292 @@ time - GardenHelper's own changelog starts fresh below.
 - Published to the minor branch, plus version branches v2.32.0 and v2.33.0.
 - Backup: backup/GardenHelper v2.32.0 2026-11-21.lua, backup/Update v1.1.0 2026-11-21.lua,
   backup/README v2.32.0 2026-11-21.md, backup/CHANGELOG v2.32.0 2026-11-21.md.
+
+## v2.34.0 (2026-11-30) - Fast mode step 1: packet capture + step timing (Mark)
+
+- Mark: make GardenHelper MUCH faster through a full run by sending the menu answers as packets instead of pressing
+  keys through every menu. Plan: project doc `claude/gh-fast-mode-plan.md`. This version only records - nothing about
+  how a run plays changed.
+- New module `capture.lua` (loaded as `state.cap`; a missing file only turns these off).
+- `//gh capture on|off|status` - logs to `data/event_packets.log`:
+  - outgoing 0x01A (talk), 0x036 (trade), 0x037 (use item), 0x05B (menu choice), 0x05C, 0x083/0x084/0x085 (shop);
+  - incoming 0x032/0x033/0x034 (event start / menu), 0x05C, 0x052 (release), 0x02A/0x036/0x027/0x029/0x02D/0x053
+    (messages), 0x065, 0x03C/0x03D/0x03E (shop), 0x01E/0x01F/0x020 (inventory, short form), 0x025, 0x058, 0x038;
+  - each packet parsed (Windower packets lib) + raw hex, with the NPC name (Target / NPC Index) and item name;
+  - every chat line (mode + text, color codes stripped), GardenHelper's own lines (`GH`), every key it presses
+    (`KEY`, press_key and run_key_sequence) and every `/item` (`ITEM`);
+  - time stamps with a running seconds counter (ms), a header line per capture on / reload / login (character, zone,
+    version). Stays on through reloads and character changes (`data/capture.lua`) until `//gh capture off`.
+- `//gh capture mark <note>` - a `#### MARK:` line in the log (e.g. `//gh capture mark edge: inventory full`).
+- Step timing (always on): `//gh full` is now `state.full_pass_inner` wrapped by `run_full_garden_pass`, which times
+  books, assistants (contracts + check), furrows, vein, pond, grove, crystals, flotsam, net, sell (added up, xN),
+  inventory, roe, finish (memcheck, findAll, status save). End of the run: `Timing: full total 512s - furrows 140s,
+  ...` in chat and a line in `data/timing.log` (also for a stopped run). Step start/end markers go in the capture.
+- `//gh help`: capture line. `capture` works anywhere (no garden-loaded wait).
+- Release: `capture.lua` is a new file - it must be in the GitHub release / manifest.
+- Backup: backup/GardenHelper v2.33.0 2026-11-30.lua (plus CHANGELOG / README v2.33.0 2026-11-30.md).
+
+## v2.35.0 (2026-12-01) - Fast mode step 2: packets instead of menu keys (Mark)
+
+- Mark: use the v2.34.0 capture (Fishvf full run, 779s: books 99, furrows 73, vein 135, grove 180, pond 21,
+  flotsam 28, net 21, crystals 18, sell 39 + inventory 153) to make the run much faster, plus a faster garden exit /
+  entry for books and a faster "garden is loaded" check.
+- New module `fast.lua` (sets `state.fast`). Every interaction: talk (outgoing 0x01A, category 0) or trade (0x036)
+  -> the game's menu (incoming 0x034 / 0x032) is held back from the client (no menu, no text) -> the answer goes back
+  as outgoing 0x05B exactly as the client sends it (menu id, option, automated flag, from the capture) -> results
+  from 0x02A message 39163 (one per item), 0x05C (event update) and 0x052 (release). Anything unexpected (no answer
+  in `fast_reply_seconds`, "Target out of range", an unknown menu, a refusal, too few free slots) closes the event
+  cleanly and the existing key-press code does that step. A menu left open is closed after 30s.
+- From the capture (menu ids are read from each packet):
+  - Furrow talk (1012-1014): p0 rank, p1 = seed id (low 16) + fertilizer id (high 16), p3 seconds left, p4 sprouts,
+    p7 = 1 empty / 2 growing / 4 ready. GardenHelper's own lines are built from these (same wording as the game), so
+    the existing recording / ETA / harvests-left code is unchanged. Harvest = option 18 automated then 18; exit = 0.
+  - Plant: trade -> menu 1006-1008 -> option 16. Fertilize furrow: trade -> 1009-1011 -> option 17. "There is no
+    need to..." = 0x02A, no menu (the client prints it; handled like before).
+  - Vein (option 1) / grove (option 0): one talk, then dig after dig (automated) while the 0x05C has only the
+    times-left value (else the node moved or the fertilizer ran out) -> end -> next variant (no targeting, no 8s
+    "could not target" waits). Nothing left = 0x052 type 0.
+  - Pond / net: option 0 = the whole catch. Flotsam: 0x032 -> option 1 automated -> option 1; taken = 0x052 type 0
+    (a Rare/Ex refusal goes to the key path, which discards it).
+  - Node fertilizers: trade -> menu -> option 0. Moogle: menu 1016 option 255 = Buy/Sell shop. Crystals: trade ->
+    1093 -> option 0 automated -> 0. Mog Dinghy: garden 1015 / Port 896, option 1.
+  - Arrival: the client sends 0x01A category 20 when the zone is drawn, the inventory list follows (0x020 ...
+    0x01D), the garden's own arrival event (menu 1000) ends with 0x052 - ready ~21s after zoning, not the fixed 45s.
+    `wait_for_entities_settled` now waits for those (+ the Green Thumb Moogle loaded, nothing arriving for
+    `fast_arrival_quiet_seconds`), then does the same 2x moogle target check. Not seen (addon loaded later) = the
+    old wait. The book trip's Port arrival waits the same way before its Skipper Moogle checks.
+- Hooks in GardenHelper.lua: `FURROW_SYNC.detect`, `run_key_sequence` / `run_exit_sequence` (an open fast menu =
+  close it), `harvest_furrow`, `use_item_on_furrow`, `fertilize_node_after_harvest`, `harvest_ranked`,
+  `harvest_simple`, `harvest_flotsam`, `sell_junk_to_moogle`, `wait_for_entities_settled`,
+  `enter_garden_from_port`; books.lua (garden dinghy, Port arrival); crystals.lua (trade menu).
+- Not changed yet: the Skipper Moogle's book menu (no capture with books in stock), assistants / employment menus,
+  inventory mail steps (`inventory` 153s - next), the targeting / Escape hygiene between steps.
+- Settings: `fast_mode`, `fast_reply_seconds` 3, `fast_dig_interval_seconds` 0.8, `fast_arrival_quiet_seconds` 1.5,
+  `fast_min_free_slots` {furrow 6, dig 4, pond 10, net 10, flotsam 2}. `//gh fast on|off|status`,
+  `//gh fast <step> on|off` (arrival, furrow, vein, grove, pond, net, flotsam, nodefert, sell, crystals, dinghy;
+  saved in `data/fast.lua`).
+- capture.lua v1.1.0: also logs 0x00A (zone in) and 0x01D (inventory done); `GH` marks packets an addon injected,
+  `FAST` lines show each fast step (talk, menu held, option sent).
+- Release: `fast.lua` is a new file - it must be in the GitHub release / manifest.
+- Backup: backup/GardenHelper v2.34.0 2026-12-01.lua, backup/books v2.34.0 2026-12-01.lua, backup/crystals v2.34.0
+  2026-12-01.lua, backup/capture v2.34.0 2026-12-01.lua (plus CHANGELOG / README v2.34.0 2026-12-01.md).
+
+## v2.36.0 (2026-12-01) - Fast mode fixes from the Fishvfi run (Mark)
+
+- Fishvfi with v2.35.0: 231s total (Fishvf on v2.34.0: 779s) - furrows 35, vein 12, pond 13, sell 15, grove 13,
+  crystals 15, flotsam 19, net 6, inventory 89. But vein / grove stopped after 2-3 digs, the shop never opened, the
+  pond's "already done" read as an error. fast.lua v1.1.0:
+- Vein / grove: when a dig's 0x05C has value 1 = 1 the node MOVED to its other spot. Talking to the spot it left gives
+  a different menu (vein 1062, grove 1037) whose values are the last update's (value 2 = 0, value 3 = times left) -
+  v2.35.0 read value 2 as "0 left", stopped, and logged "rank 0" / "rank 4". Now that menu is closed (option 0, as
+  Mark did by hand: 1062 option 0) and GardenHelper waits for the other spot (up to `fast_node_move_wait_seconds` 15)
+  and keeps digging until the times-left count reaches 0. The rank comes only from the normal menu. Fertilizer used
+  up (value 1 = 0, value 4 = 1) = same spot again.
+- Moogle shop: the client's option is `FF 00 FE 0F` = 0x0FFE00FF (the packets library only shows the low 16 bits as
+  "Option Index=255"); 255 alone just closed the menu. `fast_moogle_shop_option`.
+- Pond / net already done: the talk answers 0x052 type 0 and the game prints "It seems too light to have anything
+  caught in it." - that line is now returned (recorded as done), instead of falling to the keys, which pressed Enter on
+  nothing ("Target out of range - but nothing was targeted..." + "no Obtained or already done message - UNKNOWN").
+- Flotsam: a 0x02A refusal (39153 "You cannot obtain the <item>." - a Rare/Ex copy is held) now goes straight to the
+  key path, which talks again and discards it (Up, Enter). Dispose packets not captured yet.
+- Hand-back to the keys: `fast_handback_seconds` (1.5) pause, then the entity is targeted again (the v2.35.0 flotsam
+  hand-back pressed Enter at the same moment the client was being released, so nothing happened).
+- After closing a held menu the client is released only if it is still flagged "in an event" 1s later.
+- Arrival (Mark: the ~60s garden-loaded wait is too long; maybe no moogle talk needed): `wait_for_entities_settled`
+  first asks fast.lua whether the zone-in packets show the garden loaded (client drew it, inventory in, arrival event
+  over, nothing arriving for 1.5s, Green Thumb Moogle loaded) and furrow 1 is loaded. Then the fixed wait AND the
+  moogle target / hold / Escape / re-target / hold check are skipped (`fast_arrival_skip_moogle_check` = true; false
+  = keep the check). Can't tell (addon loaded after zoning, a cutscene running) = the old wait + check. Same for
+  `//gh loaded`, so MuleLogger v2.42.0 no longer waits 30s first.
+- Not done: leaving the garden through the Green Thumb Moogle for the book trip - needs a capture of that menu choice.
+- Backup: backup/GardenHelper v2.35.0 2026-12-01.lua, backup/fast v2.35.0 2026-12-01.lua (plus CHANGELOG / README
+  v2.35.0 2026-12-01.md).
+
+## v2.37.0 (2026-12-01) - fast.lua loads again; always the highest # vein / grove (Mark)
+
+- Mark's forced Fishvfi run on v2.36.0 (548s): menus on screen for furrows, veins, grove and the moogle shop, and Vein
+  #2 harvested while #3 existed. Cause: fast.lua v1.1.0 did not load - Windower's Lua (5.1) has no `goto`
+  (Windower log: "fast.lua:547: '=' expected near 'continue'"), so every step used the menu keys. The Vein #2 talk
+  was the key path's Enter landing on the nearest vein while #3 was moving between its spots.
+- fast.lua v1.2.0: the moved-menu branch rewritten as if / else (no goto). Compile checks now use a Lua 5.1 parser.
+- Vein / grove (Mark: if we have ever seen a #3 vein or #3 grove, always harvest from that): new per-character
+  `vein_max_object` / `grove_max_object` (highest #N object reached). `find_highest_ranked` waits (up to
+  `fast_node_move_wait_seconds`) for #N when it isn't showing, and never harvests a lower # - an error line and the
+  node stays not done (retried next time).
+- Fast mode: the node is found and walked to without targeting (entity present + walk + in reach) - the talk goes by
+  entity id. Key path unchanged.
+- Every full pass logs "Fast mode: on" - or an error when fast.lua did not load, or a note when it is switched off.
+- Flotsam duplicate by packet (from this run's capture of the key path's Up, Enter): "You cannot obtain the <item>."
+  = 0x02A 39153 (param 1 = item) after option 1; dispose = option 2 automated (0x02A 40182 "You dispose of the
+  <item>."), then option 2 to end; then the flotsam is tried again. No 40182 = key path.
+- Backup: backup/GardenHelper v2.36.0 2026-12-01.lua, backup/fast v1.1.0 2026-12-01.lua, backup/CHANGELOG v2.36.0
+  2026-12-01.md.
+
+## v2.38.0 (2026-12-01) - One run at a time, furrows always found, faster moves and book trip (Mark)
+
+- Mark's Woodvf run (v2.37.0): vein harvested once then a walk into a wall, vein then skipped after a reload, furrows
+  "not existing", outbox retries. The capture shows `//gh full` was typed twice (00:11:23 and 00:11:33 - the first
+  was waiting silently for the garden to load), and both passes then ran side by side: every step twice at once,
+  two fast menus fighting over one session, both dinghy talks "timing out", targeting colliding (furrows "not
+  found"), the vein dug by both and marked done.
+- Only one garden command waits for the garden / runs at a time: a second one is refused with a line naming the one
+  that is waiting (`state.gate_waiting`), `busy()` is checked before the wait, and `run_full_garden_pass` claims
+  `state.running` immediately. The load wait now logs "Waiting for the Mog Garden to finish loading ..." when it is
+  not instant.
+- Furrows (Mark: there is always at least one furrow - keep checking until found): none found = still loading -
+  look again every 3s up to `furrow_find_max_seconds` (60); still none = error line, the recorded furrows are left
+  as they were (never all recorded missing).
+- fast.lua v1.3.0 - vein / grove moves: the other spot is talked to as soon as its entity is loaded (Woodvf: each
+  3a -> 3b move waited the full 15s for "targetable", though 3b answered at once). A "nothing" answer right after a
+  move = try again in 1s (up to 8) instead of "nothing left today".
+- Book trip (Mark: check directly for a response from the moogle out there): new step `books` - as soon as the Port
+  is drawn the Skipper Moogle is talked to by packet every second; his answer proves the Port is loaded. His menu is
+  left to the client and the book keys carry on from his greeting (no zone-quiet wait, no target-hold rounds, no
+  walk). No answer / out of range = the old checks. Woodvf: greeting at ~28s after zoning - should be ~8-10s.
+- inv.lua v4.18.0: result BB / No Delivery items (Woodvf's Chukwa's Egg - ~50s of "waiting for the outbox to
+  clear") - see CHANGELOG-inv.md.
+- Still needs a capture: leaving the garden through the Green Thumb Moogle's menu.
+- Backup: backup/GardenHelper v2.37.0 2026-12-01.lua, backup/fast v1.2.0 2026-12-01.lua, backup/books v2.37.0
+  2026-12-01.lua, backup/inv v4.17.1 2026-12-01.lua, backup/CHANGELOG v2.37.0 2026-12-01.md.
+
+## v2.39.0 (2026-12-01) - Speed-ups from the Smithvf run (Mark)
+
+- Smithvf (v2.38.0, capture on): 411s - books 66, furrows 32, vein 33, pond 6, sell 24, grove 34, crystals 15,
+  flotsam 13, net 6, inventory 157. No errors in the fast steps; the book trip's Skipper Moogle answered 9s after
+  arriving in the Port. Where time was still lost:
+- Garden arrival after the book trip: ready 32s after zoning in, because the "quiet" check waited for every bag
+  (wardrobes, Mog House bags) to finish loading (last 0x01D at +30s). The garden's own arrival event (menu 1000 on
+  yourself - the client answers it) is over at ~+22s and happens on every arrival (~17-19s after zoning in). fast.lua
+  v1.4.0: ready = that event over (the client's non-automated 0x05B for menu 1000), main inventory loaded, no event
+  packet for 1s, the Green Thumb Moogle loaded. The old "all quiet" rule still applies when there is no such event.
+- Furrows: the start-of-run existence probe used the target cursor and missed 3s per furrow right after arrival
+  (~14s with the retry). In fast mode `find_furrow` now counts a furrow found when its entity is loaded and
+  targetable (no cursor) - the talks go by entity id anyway; the key path targets the furrow itself before any key
+  or `/item`. Pauses between furrow steps (1-2s each, ~10 a pass) are 0.3s in fast mode (`state.furrow_pause`,
+  `fast_furrow_pause_seconds`).
+- Every fast menu close waited 1s for the client's "in an event" flag before releasing it (~1.3s per close, ~40
+  closes a run): now 0.3s (`fast_release_wait_seconds`).
+- Selling: inv.lua v4.19.0 paces each stack by the shop's 0x03D answer (~0.3s) + 0.25s instead of a flat 1s
+  (28 stacks: 19s -> ~15s less). `inventory_step_gap_seconds` 2 -> 0.5.
+- Not changed (your call): sell_level 2 sells after Pond AND at the end - Smithvf: 24s for the mid-pass trip.
+  `sell_level = 1` (only at the end) saves that trip when inventory has room. Mail (send ~7s a stack, rec ~2.5s a
+  stack, 27s before the first send) is the next big block - needs care (the server's "congested" answers).
+- Backup: backup/GardenHelper v2.38.0 2026-12-01.lua, backup/fast v1.3.0 2026-12-01.lua, backup/inv v4.18.0
+  2026-12-01.lua, backup/CHANGELOG v2.38.0 2026-12-01.md.
+
+## v2.40.0 (2026-12-01) - Book trip out through the Green Thumb Moogle (Mark)
+
+- Mark's capture (Smithvf, 00:59, `//gh capture mark` "Going to talk to GTM and choose exit to Whence I came."): talk
+  -> menu 1016 -> outgoing 0x05B option `FF 00 FB 0F` = 0x0FFB00FF, not automated -> zoned into Port Bastok 4s later
+  (the Port he came from). Same menu as the shop (0x0FFE00FF); the packets library shows both as "Option Index=255".
+- books.lua: in the garden the book trip now walks to the Green Thumb Moogle (a few steps from where a run starts;
+  the Mog Dinghy was ~25 yalms / 5s away) and sends "Whence I came." by packet - no menu on screen. No menu answer,
+  out of reach or no zone change = the Mog Dinghy as before.
+- fast.lua v1.5.0: `M.moogle_exit`, new fast step `gtmexit` (`//gh fast gtmexit off` goes back to the dinghy).
+  `fast_moogle_exit_option` in the config.
+- The same capture: the Port's Skipper Moogle answered the packet talk (Bastok menu 441) and the Mog Dinghy back
+  (Bastok menu 440, option 1) - both already handled.
+- Backup: backup/GardenHelper v2.39.0 2026-12-01.lua, backup/books v2.39.0 2026-12-01.lua, backup/fast v1.4.0
+  2026-12-01.lua, backup/CHANGELOG v2.39.0 2026-12-01.md.
+
+## v2.41.0 (2026-12-01) - Frame rate after every login (Mark)
+
+- Mark: make sure each character runs at 60 FPS or uncapped, as part of the process after logging in.
+- Found: FastCS (loaded) keeps a saved default frame rate it puts back after every cutscene / menu and on every
+  zone - its global default is 2 (30 FPS); only Craftvf had 0 (uncapped).
+- New config `login_frame_rate` ('60' default, 'uncapped', '' = off), `login_frame_rate_delay_seconds` (8): after
+  every login (and when GardenHelper loads while logged in) GardenHelper sends `config FrameRateDivisor 1|0` and
+  `fastcs fps 60|uncapped` - the second saves FastCS's default for that character, so it sticks through cutscenes and
+  zoning. `login_frame_rate_fastcs = false` skips the FastCS line (if you don't use FastCS).
+- Backup: backup/GardenHelper v2.39.0 2026-12-01.lua (v2.40.0 = that + the GTM exit above).
+
+## v2.42.0 (2026-12-01) - Book check by packet, sell level 1, fewer Escapes (Mark)
+
+- Mark: the Skipper Moogle's book check still uses the menu keys - faster with packets? His menu (0x034: Windurst
+  897, San d'Oria 809, Bastok 441) carries everything the client uses to say "in stock" / "can't sell them": value 0
+  0x00166667 and value 1 0x7E on every capture so far (books owned), value 2 = your gil. The "books in stock" case
+  hasn't been captured, so the packet check only trusts what the key check has already seen: the menu is held from
+  the client and compared (menu id + every value except your gil) with the one the last key check answered
+  "nothing in stock" - same = checked, closed with the client's own option 0x40000000, no menu on screen. Different,
+  first visit to that Port, a purchase, or older than `books_packet_check_max_days` (7) = the key check as before,
+  which records the new "nothing in stock" menu. Saved per character (books_none_sig).
+- `sell_level` 2 -> 1 (Mark): one sell at the end; a nearly full inventory (sell_inventory_full_threshold) still sells
+  early.
+- Fast mode: `clear_cursor_state` (2 Escapes, 0.8s, before each step) is skipped when no key was pressed in the last
+  5s and the client is not in an event - fast mode opens no menus. `always_clear_cursor = true` brings it back.
+- capture.lua v1.2.0: logs the Delivery Box packets (0x04B in / 0x04D out) - mail is the biggest block left
+  (Smithvf: 27s before the first send, ~7s a stack sent, ~2.5s a stack received); the next capture shows which of its
+  fixed waits the server actually needs.
+- fast.lua v1.6.0: remembers each NPC's last menu (`menu_sig`), held-menu option for `talk_passthrough`.
+- Backup: backup/GardenHelper v2.41.0 2026-12-01.lua, backup/books v2.40.0, fast v1.5.0, capture v1.1.0
+  (2026-12-01), backup/CHANGELOG v2.41.0 2026-12-01.md.
+
+## v2.43.0 (2026-12-01) - Faster mail (Mark: Cookvf mail capture)
+
+- Cookvf inventory step 131s: ~14s waiting on an outbox that held only 2 old unclaimed stacks, ~8s per stack sent,
+  9s before closing, 9s before receiving, ~3s per stack received.
+- inv.lua v4.20.0: the outbox clear stops as soon as every slot a Confirm emptied reads empty (the game's own box
+  window confirms picked-up mail by itself, and each Confirm reply names its slot); the 5s "stable" wait is only the
+  fallback and now counts real seconds. Receive waits from the last Send, not from the close.
+- `mail_step_delay_seconds` 1 -> 0.4, `mail_after_send_wait_seconds` 3 -> 1, `mail_before_close_wait_seconds` 5 -> 2,
+  `mail_receive_after_send_wait_seconds` 10 -> 7, new `mail_outbox_confirm_tracking` (true). The refused-Send (EF),
+  outbox-not-ready and box-won't-open retries are unchanged.
+- Backup: backup/GardenHelper v2.42.0 2026-12-01.lua, backup/inv v4.19.0 2026-12-01.lua, backup/CHANGELOG v2.42.0 2026-12-01.md.
+
+## v2.44.0 (2026-12-01) - Green Thumb Moogle exit really used, faster login check (Mark)
+
+- Why characters still sailed by the Mog Dinghy: the Green Thumb Moogle answers the first talk after each zone-in
+  with menu 2029 (every character in the 12/1 captures), not his menu 1016, so the "Whence I came." exit gave up.
+  fast.lua v1.7.0 ends that menu (option 0) and talks again (`fast_moogle_other_retries`, 2) - the second talk is
+  always 1016. The Buy/Sell shop gets the same fix (it fell back to Escapes, ~6s).
+- `//gh loaded` (MuleLogger after every login) now uses the zone-in packets (garden drawn, inventory in, arrival
+  event over) instead of the fixed 45s `min_seconds_since_arrival`, and skips the moogle target check when they
+  confirm the garden (`fast_arrival_skip_moogle_check`). Seedsvf: ready at 02:34:08, the old check passed at 02:34:30.
+- Backup: backup/GardenHelper v2.43.0 2026-12-01.lua, backup/fast v1.6.0 2026-12-01.lua, backup/CHANGELOG v2.43.0 2026-12-01.md.
+
+## v2.45.0 (2026-12-01) - RoE between mail send and rec (Mark)
+
+- `//gh full` sets the RoE objectives and sends the Unity chat line between the mail send and rec steps: rec waits
+  `mail_receive_after_send_wait_seconds` (7) after the last Send anyway, and the RoE step (~9s) now fills it.
+- With the rec step switched off (characters.lua) RoE runs after the inventory as before.
+- The timing line's `inventory` now includes `roe`.
+- inv.lua v4.21.0 (`before_rec` hook). Backup: backup/GardenHelper v2.44.0 2026-12-01.lua, backup/inv v4.20.0 2026-12-01.lua.
+
+## v2.46.0 (2026-12-01) - Books by packet (Mark: purchase captures)
+
+- The Skipper Moogle's menu value 1 has one bit per book (0x02 << option, options 0-5). All six set (0x7E) = nothing
+  in stock - done by packet, no keys. A clear bit = that book is for sale: bought by packet (menu choice = option,
+  automated); the server confirms with message 43749 (param 1 = the key item). Seen in the captures: 0x72 -> options
+  1 (Verdant and Verdon'ts) and 2 (The Gusgen Mines Tragedy), 0x5E -> 4 (Encyclopedia Icthyonnica).
+- A purchase the server doesn't confirm (not enough gil, ...) hands over to the key check from the start.
+- The keys still check at least every `books_packet_check_max_days` (7) - new `books_key_check_epoch` per character.
+  `books_packet_buy = false` turns the packet check/buy off.
+- Fix: the v2.42.0 "same menu as nothing in stock" key used menu values 3-7, which change on every talk, so it never
+  matched; now menu + values 0-1.
+- fast.lua v1.8.0 (`skipper_buy`). Backup: backup/GardenHelper v2.45.0, books v2.45.0, fast v1.7.0 (2026-12-01).
+
+## v2.47.0 (2026-12-02) - Port Dinghy doesn't stop the pass (Mark)
+
+- After the packet book check (done ~9s after zoning into the Port) the single walk + target try on the Mog Dinghy
+  failed within 3s, and "Could not reach/target the Mog Dinghy" ended the pass (Woodvf in Port San d'Oria, Fishvfi
+  in Port Windurst, 12/2).
+- Fast mode: the Dinghy is loaded and within `fast_dinghy_talk_distance` (5 yalms - it stands next to the Skipper
+  Moogle) = talked to by packet, no targeting.
+- Otherwise, or with no answer: walk + target up to `port_dinghy_target_attempts` (3) times,
+  `port_dinghy_retry_seconds` (2) apart.
+- Backup: backup/GardenHelper v2.46.0 2026-12-02.lua, backup/CHANGELOG v2.46.0 2026-12-02.md.
+
+## v2.48.0 (2026-12-05) - Expired assistant contracts (Mark)
+
+- Checked what happens when one assistant's contract ends while the others still run. Harvests and the other
+  assistants carry on normally, but GardenHelper lost track of the expired one: an expired assistant leaves the
+  garden yet stays recruited (the Green Thumb Moogle's menu keeps it in its recruited mask and in his assistant
+  list - Shadowhammer 12/4: mask 07, all three gone from the garden), and GH only looked at the garden.
+  - It dropped out of "contract extension needed" and MuleLogger's X / `//ml extend` - no reminder.
+  - Every moogle-list position after it was one row off: `//gh emp extend` would have opened Kuyin's entry when
+    extending Susuroon, and the notice setting would have pressed on an assistant instead of the notice line.
+- employment.lua now saves the moogle's recruited mask on every talk to him and counts an assistant as recruited
+  if the mask OR the garden says so (garden only until the first talk). Spare unlock-item trades only go to
+  assistants that are in the garden.
+- assistants.lua: "contract expired - not in the garden until it is extended" instead of "not unlocked yet?".
+- Backup: backup/GardenHelper v2.47.0, employment v2.47.0, assistants v2.47.0, CHANGELOG v2.47.0 (2026-12-05).

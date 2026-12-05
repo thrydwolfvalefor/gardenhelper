@@ -155,6 +155,14 @@ local function harvest_crystals(force, mode)
         gh.range_retry(EPHEMERAL_MOOGLE.id, EPHEMERAL_MOOGLE.name, function()
             local n = windower.ffxi.get_mob_by_id(EPHEMERAL_MOOGLE.id) or npc
             local range_count = gh.out_of_range_count()
+            -- v2.35.0: the moogle's menu answered by packet (fast.lua).
+            if state.fast and state.fast.crystal_trade then
+                local fast_ok = state.fast.crystal_trade(n, function() trade_items_to_npc(n, batch) end)
+                if fast_ok == true then return true, true, true end
+                if fast_ok == false then return false end
+                if fast_ok == nil and gh.out_of_range_count() ~= range_count then return false end
+                range_count = gh.out_of_range_count()
+            end
             trade_items_to_npc(n, batch)
 
             local confirmed, finished, stored = false, false, false

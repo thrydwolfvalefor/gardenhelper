@@ -45,7 +45,7 @@ local packets = require('packets')
 local config, state = gh.config, gh.state
 local log, error_log = gh.log, gh.error_log
 
-local M = {version = '4.17.1'}
+local M = {version = '4.21.0'}
 local STEPS = {'sell', 'drop', 'pop', 'send', 'rec', 'org'}
 -- characters.lua modules switch per step (automatic runs only). drop
 -- has no switch - it always runs.
@@ -1137,6 +1137,12 @@ windower.register_event('incoming chunk', function(id, original)
     if not ok then return end
     if pbx.listening then
         pbx.count = pbx.count + 1
+        -- v4.20.0: outbox slots a Confirm emptied (ours or the game's own
+        -- box window's) - pbx_clear_outbox waits only for those.
+        if p.cmd == PBX.CONFIRM and p.result == 0x01 and p.post >= 0 and p.post <= 7 then
+            pbx.confirmed_slots = pbx.confirmed_slots or {}
+            pbx.confirmed_slots[p.post] = true
+        end
         table.insert(pbx.queue, p)
         inv_debug('PBX in:  ' .. describe_pbx(p))
     end
@@ -1223,6 +1229,7 @@ end
 -- went into the box - Woodvf 9/26 18:25, 9/27 15:38).
 local function pbx_open_once(cmd)
     pbx.queue = {}
+    pbx.confirmed_slots = {}   -- v4.20.0
     pbx_send(cmd, BOX_NONE, -1, -1, -1)
     local p = pbx_wait(function(r)
         return r.cmd == cmd and r.result ~= 0x02
@@ -1348,6 +1355,7 @@ local function pbx_clear_outbox()
     local timeout = config.mail_outbox_clear_timeout_seconds or 60
     local poll = config.mail_outbox_clear_poll_seconds or 1
     local stable_needed = config.mail_outbox_stable_seconds or 5
+    local tracking = config.mail_outbox_confirm_tracking ~= false
     local function used(s, ss)
         local n = 0
         for i = 0, 7 do
@@ -1373,9 +1381,13 @@ local function pbx_clear_outbox()
         end
         return s, n, ss
     end
+    -- v4.20.0: real seconds (before, only the poll pauses were counted,
+    -- so "5s stable" took ~14s - Cookvf 12/1).
+    local t0 = os.clock()
+    local function elapsed() return os.clock() - t0 end
     local slots, seen, seen_slot = read()
     local start_used = seen >= 8 and used(slots, seen_slot) or nil
-    local confirmed, waited = 0, 0
+    local confirmed = 0
     local last_used, changed_at = nil, 0
     while not inv_should_stop() do
         local delivered = pbx_check(BOX_OUT)
@@ -1383,37 +1395,49 @@ local function pbx_clear_outbox()
             if inv_should_stop() then break end
             pbx_call(PBX.CONFIRM, BOX_NONE, -1, -1, -1)
             coroutine.sleep(config.mail_step_delay_seconds)
-            waited = waited + (config.mail_step_delay_seconds or 1)
         end
         confirmed = confirmed + delivered
         if delivered > 0 then
             if not pbx_after_confirm(delivered) then break end
-            waited = waited + (config.mail_after_confirm_wait_seconds or 3)
             slots, seen, seen_slot = read()
         end
         local now_used = seen >= 8 and used(slots, seen_slot) or nil
         if now_used == 0 then
-            inv_debug(string.format('PBX outbox clear: all 8 slots empty (%d confirmed here, %.0fs)', confirmed, waited))
+            inv_debug(string.format('PBX outbox clear: all 8 slots empty (%d confirmed here, %.1fs)', confirmed, elapsed()))
             break
         end
         if now_used ~= nil then
             if start_used == nil then start_used = now_used + confirmed end
             if now_used ~= last_used or delivered > 0 then
                 if last_used ~= nil then inv_debug('PBX outbox clear: ' .. now_used .. ' slot(s) still in use - waiting') end
-                last_used, changed_at = now_used, waited
+                last_used, changed_at = now_used, elapsed()
+            end
+            -- v4.20.0: Check has nothing more to confirm and every slot a
+            -- Confirm emptied this box session (ours or the game's own)
+            -- reads empty = what is left is sent mail not picked up yet.
+            -- No 5s "stable" wait for it (Cookvf 12/1: 2 old stacks to
+            -- Vayne = ~14s every send).
+            if tracking and delivered == 0 then
+                local clearing = 0
+                for slot in pairs(pbx.confirmed_slots or {}) do
+                    if slots[slot] and slots[slot].item ~= 0 then clearing = clearing + 1 end
+                end
+                if clearing == 0 then
+                    inv_debug(string.format('PBX outbox clear: %d slot(s) in use = sent, not picked up yet; every confirmed slot is empty (%.1fs)', now_used, elapsed()))
+                    break
+                end
             end
             local enough = now_used <= math.max(start_used - confirmed, 0)
-            if delivered == 0 and enough and waited - changed_at >= stable_needed then
+            if delivered == 0 and enough and elapsed() - changed_at >= stable_needed then
                 inv_debug('PBX outbox clear: ' .. now_used .. ' slot(s) still in use (sent, not picked up yet), unchanged for ' .. stable_needed .. 's')
                 break
             end
         end
-        if waited >= timeout then
+        if elapsed() >= timeout then
             log('Outbox: slots still clearing after ' .. timeout .. 's - carrying on with the slots that are free.')
             break
         end
         if not pbx_wait_seconds(poll) then break end
-        waited = waited + poll
         slots, seen, seen_slot = read()
     end
     return slots, seen, confirmed, seen_slot
@@ -1432,6 +1456,9 @@ local function pbx_set_free_slot(free, itemw, count, to_proper, label)
         local setp = pbx_call(PBX.SET, BOX_OUT, slot, itemw, count, to_proper)
         if setp and setp.result == 0x01 then return slot, setp end
         table.insert(free, 1, slot)
+        -- v4.18.0: BB = the game refuses this ITEM (e.g. a No Delivery
+        -- item like Chukwa's Egg) - waiting for the outbox never helps.
+        if setp and setp.result == 0xBB then return nil, setp end
         tries = tries + 1
         if tries > (config.mail_set_retries or 3) or inv_should_stop() then return nil, setp end
         log((label or 'Mail') .. ': outbox slot ' .. (slot + 1) .. ' not ready (result ' .. (setp and string.format('%02X', setp.result) or 'none') .. ') - waiting for the outbox to clear, retry ' .. tries .. '.')
@@ -1706,13 +1733,22 @@ local function inv_send(me)
         end
         if name_ok[s.to] then
             local cur = windower.ffxi.get_items(0, s.index)
-            if cur and cur.id == s.id and (cur.count or 0) >= s.count and cur.status == 0 then
+            -- v4.18.0: items the game marks "No Delivery" (flag 0x2000)
+            -- can't be mailed, not even to your own characters (unless also
+            -- flagged Mail to Account, 0x0010) - skipped with a clear line.
+            local r_it = res.items[s.id]
+            local flags = r_it and tonumber(r_it.flags) or 0
+            local no_delivery = math.floor(flags / 0x2000) % 2 == 1 and math.floor(flags / 0x10) % 2 == 0
+            if no_delivery then
+                table.insert(errors, s.name .. ' can\'t be mailed (the game marks it No Delivery) - give it another action than "send" in the item table')
+            elseif cur and cur.id == s.id and (cur.count or 0) >= s.count and cur.status == 0 then
                 local slot, setp = pbx_set_free_slot(free, s.index, s.count, s.to_proper, 'Inventory send')
                 if slot then
                     coroutine.sleep(config.mail_step_delay_seconds)
                     local sendp = pbx_send_slot(slot, 'Inventory send')
                     if sendp and sendp.result == 0x01 then
                         table.insert(sent, s)
+                        last_send_epoch = os.time()   -- v4.20.0: rec waits from the last Send, not from the close
                         log('Inventory send: mailed ' .. s.name .. ' x' .. s.count .. ' to ' .. s.to_proper .. '.')
                         pbx_after_send()
                     else
@@ -1720,6 +1756,8 @@ local function inv_send(me)
                         -- Take it back out of the outbox so it isn't stuck there unsent.
                         pbx_call(PBX.GET, BOX_OUT, slot, -1, -1)
                     end
+                elseif setp and setp.result == 0xBB then
+                    table.insert(errors, s.name .. ' was refused by the game (result BB - it can\'t be mailed to ' .. s.to_proper .. ')')
                 else
                     table.insert(errors, s.name .. ' could not be put in the outbox (result ' .. (setp and string.format('%02X', setp.result) or 'none') .. ')')
                 end
@@ -1731,7 +1769,6 @@ local function inv_send(me)
     pbx_close_after_sends(#sent > 0)
     pbx.listening = false
     if #sent > 0 then
-        last_send_epoch = os.time()
         local ok, werr = inv_update_mail(function(d)
             for _, s in ipairs(sent) do
                 d.mail[s.to] = d.mail[s.to] or {}
@@ -2476,10 +2513,12 @@ end
 -- items (PullFromBags pulls) and waits; the next NPC shop you open
 -- (any vendor, Buy/Sell menu) sells them. //gh sell cancel calls it off.
 ---------------------------------------------------------------------
-local shop = {armed = false, opened = false}
+local shop = {armed = false, opened = false, sold = 0}
 local vendor = {pending = false, busy = false}
 local vendor_sell  -- defined below
 windower.register_event('incoming chunk', function(id)
+    -- v4.19.0: 0x03D = the shop confirms one sale (paces the next one)
+    if id == 0x03D then shop.sold = shop.sold + 1 return end
     -- 0x03C = the shop's item list: the shop window is open (a big shop
     -- can send several - only the first one starts a vendor sell).
     if id ~= 0x03C then return end
@@ -2645,8 +2684,17 @@ sell_open_shop = function()
                     -- 0x084 = offer count of the stack in this slot, 0x085 = confirm.
                     windower.packets.inject_outgoing(0x084, string.char(0x84, 0x06, 0, 0) .. le32(c)
                         .. string.char(it.id % 256, math.floor(it.id / 256) % 256, index, 0))
+                    local sold0 = shop.sold
                     windower.packets.inject_outgoing(0x085, string.char(0x85, 0x04, 0, 0, 1, 0, 0, 0))
-                    coroutine.sleep(tonumber(config.sell_item_delay_seconds) or 1)
+                    -- v4.19.0: next stack as soon as the shop confirms this
+                    -- one (0x03D, ~0.3s) - sell_item_delay_seconds is now
+                    -- only the most it waits for that.
+                    local w, limit = 0, tonumber(config.sell_item_delay_seconds) or 1
+                    while shop.sold == sold0 and w < limit do
+                        coroutine.sleep(0.05)
+                        w = w + 0.05
+                    end
+                    coroutine.sleep(tonumber(config.sell_item_min_gap_seconds) or 0.25)
                 end
                 want[it.id] = want[it.id] - c
                 done[it.id] = (done[it.id] or 0) + c
@@ -3063,6 +3111,15 @@ local function run_inventory_steps(steps, auto, force_receive)
     for step_no, step in ipairs(steps) do
         if inv_should_stop() then break end
         if step == 'drop' then drop_step_pending = false end
+        -- v4.21.0: M.before_rec (GardenHelper //gh full: RoE + Unity chat)
+        -- runs once right before rec - it fills the wait rec needs after
+        -- the last Send. Not used (no rec step) = the host runs it after.
+        if step == 'rec' and M.before_rec then
+            local hook = M.before_rec
+            M.before_rec = nil
+            hook()
+            if inv_should_stop() then break end
+        end
         -- Called directly, not through pcall: the steps sleep, and Lua
         -- 5.1 can't yield across a pcall.
         local step_ok, step_err = STEP_FUNCTIONS[step](me, force_receive)
@@ -3448,4 +3505,31 @@ end
   v4.17.1 (2026-11-21) - org respects PullFromBags (Mark): store_bag
     items are only gathered out of the other bags when PullFromBags =
     true; false (default) = only main-inventory copies are put away.
+  v4.18.0 (2026-12-01) - Mail: a Set the game answers with result BB is
+    not retried (Mark, Woodvf: 3 "waiting for the outbox to clear"
+    retries for Chukwa's Egg, ~50s) - BB = this item is refused. Items
+    flagged No Delivery (0x2000, without Mail to Account 0x0010 - e.g.
+    Chukwa's Egg) are not tried at all: one error line telling you to
+    give it another action than "send".
+  v4.19.0 (2026-12-01) - Selling paced by the shop's own confirmation
+    (0x03D, ~0.3s) plus sell_item_min_gap_seconds (0.25) instead of a
+    flat 1s per stack (Smithvf: 28 stacks = 19s). Steps gap 2s -> 0.5s
+    (config.inventory_step_gap_seconds in GardenHelper.lua).
+  v4.20.0 (2026-12-01) - Mail speed-up from the Cookvf capture (inventory
+    131s; 6 stacks sent, 6 received). Outbox clear: the game's own box
+    window confirms the picked-up stacks as it opens; every Confirm reply
+    names its slot, so the clear now waits only until those slots read
+    empty - the rest is sent mail not picked up yet, no 5s "stable" wait
+    (that wait also counted only its poll pauses: ~14s real). The stable
+    wait is kept as the fallback (config.mail_outbox_confirm_tracking =
+    false turns the new rule off) and now uses real seconds. Rec waits
+    mail_receive_after_send_wait_seconds from the last Send instead of
+    from the close. Faster waits in GardenHelper.lua v2.43.0:
+    mail_step_delay_seconds 1 -> 0.4, mail_after_send_wait_seconds 3 -> 1,
+    mail_before_close_wait_seconds 5 -> 2, mail_receive_after_send_wait_seconds
+    10 -> 7 (the EF / "try again" retries are unchanged).
+  v4.21.0 (2026-12-01) - M.before_rec: a function the host sets runs
+    once right before the rec step (GardenHelper v2.45.0 //gh full: RoE
+    objectives + Unity chat line, which fill rec's wait after the last
+    Send). Cleared when used; no rec step = left for the host.
 ]]

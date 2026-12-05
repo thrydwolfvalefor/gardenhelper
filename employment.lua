@@ -463,15 +463,30 @@ local function fail(text)
 end
 
 -- ---- Presence ----
+-- v2.48.0 (Mark: what happens when Kuyin's contract ends but the others
+-- still run?). An assistant whose contract has EXPIRED leaves the garden
+-- (its entity is gone - Shadowhammer 12/4: all three "missing") but stays
+-- recruited: the moogle's menu still has it in its recruited mask (07)
+-- and in his "Check on my assistants" list. Going by the entity alone
+-- dropped it from "contract extension needed" / MuleLogger's X, and put
+-- every list position after it one row off (//gh emp extend would open
+-- Kuyin's entry for Susuroon; the notice setting would press on the last
+-- assistant instead of "Set contract expiration notification.").
+-- Now: recruited = the moogle's mask (saved from every talk to him) or
+-- the entity; working = the entity is in the garden.
 local function refresh_presence()
-    local present, count = {}, 0
-    for _, e in ipairs(EMPLOYEES) do
-        present[e.key] = gh.assistant_present(e.key) and true or false
+    local present, count, working = {}, 0, {}
+    local mask = tonumber(gget('recruited_mask', -1)) or -1
+    for i, e in ipairs(EMPLOYEES) do
+        working[e.key] = gh.assistant_present(e.key) and true or false
+        local bit = 2 ^ (i - 1)
+        present[e.key] = working[e.key] or (mask >= 0 and (mask % (bit * 2)) >= bit)
         sset(e, 'recruited', present[e.key] and 'y' or 'n')
+        sset(e, 'working', working[e.key] and 'y' or 'n')
         if present[e.key] then count = count + 1 end
     end
     gset('count', count)
-    return present, count
+    return present, count, working
 end
 
 -- Position of e in the moogle's list = recruited assistants before it.
@@ -535,6 +550,7 @@ local function on_moogle_menu(data)
     end
     local mask = u32(data, 9)
     local secs = {u32(data, 13), u32(data, 17), u32(data, 21)}
+    gset('recruited_mask', mask % 8)   -- v2.48.0: who is recruited, expired or not
     last_talk = {mask = mask, secs = secs, at = os.time(),
         npc_index = u16(data, 0x28 + 1), zone = u16(data, 0x2A + 1), menu = u16(data, 0x2C + 1)}
     talk_seq = talk_seq + 1
@@ -931,7 +947,7 @@ function M.run(force)
     end
     if not gh.in_mog_garden() then return end
     run_errors = {}
-    local present, count = refresh_presence()
+    local present, count, working = refresh_presence()
 
     -- Recruit, in unlock order.
     for _, e in ipairs(EMPLOYEES) do
@@ -950,10 +966,11 @@ function M.run(force)
             end
         end
     end
-    -- Spare unlock items = free days.
+    -- Spare unlock items = free days (v2.48.0: only for assistants in the
+    -- garden - what a trade does for an expired one is not known yet).
     if cfgv('employment_trade_spare_items', true) then
         for _, e in ipairs(EMPLOYEES) do
-            if present[e.key] then
+            if working[e.key] then
                 local n = 0
                 while state.running and n < SPARE_TRADES_MAX and select(2, held(e)) > 0 do
                     if not spare_trade(e) then break end
@@ -1006,10 +1023,10 @@ end
 -- (item to trade, notice missing, contract due / unknown), else nil.
 function M.due()
     if not enabled() or not gh.in_mog_garden() then return nil end
-    local present, count = refresh_presence()
+    local present, count, working = refresh_presence()
     for _, e in ipairs(EMPLOYEES) do
         local _, total = held(e)
-        if total > 0 and (not present[e.key] or cfgv('employment_trade_spare_items', true)) then
+        if total > 0 and (not present[e.key] or (working[e.key] and cfgv('employment_trade_spare_items', true))) then
             return 'employment (' .. e.item .. ')'
         end
     end

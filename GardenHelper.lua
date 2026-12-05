@@ -1,6 +1,6 @@
 _addon.name = 'GardenHelper'
 _addon.author = 'Shadowhammer'
-_addon.version = '2.33.0'
+_addon.version = '2.48.0'
 _addon.language = 'english'
 _addon.commands = {'gardenhelper', 'gh'}
 
@@ -135,7 +135,7 @@ local config = {
     --   3 - after Furrow, Pond, Grove and at the end
     --   4 - after every module
     -- A checkpoint only sells if something was harvested since the last one.
-    sell_level = 2,
+    sell_level = 1,   -- v2.42.0 (Mark): 2 -> 1, only at the end (a nearly full inventory still sells early)
     sell_checkpoints_by_level = {
         [1] = {},
         [2] = {pond = true},
@@ -179,13 +179,14 @@ local config = {
     mail_debug = false,                    -- print every Delivery Box packet (v4.9.1: raw server replies + GH/GAME outgoing packets too)
     mail_response_timeout_seconds = 5,     -- max wait for the server's reply to each Delivery Box step
     mail_open_timeout_seconds = 10,        -- max wait for the Delivery Box to open (a failed open is closed anyway, in case it opens late)
-    mail_step_delay_seconds = 1,           -- pause between Delivery Box steps (raise on slow PCs/connections)
-    mail_after_send_wait_seconds = 3,      -- after each Send, let the stack clear before the next one
+    mail_step_delay_seconds = 0.4,         -- pause between Delivery Box steps (raise on slow PCs/connections; v2.43.0 1 -> 0.4, each step already waits for the server's answer)
+    mail_after_send_wait_seconds = 1,      -- after each Send, let the stack clear before the next one (v2.43.0 3 -> 1; a refused Send is still retried)
     mail_after_confirm_wait_seconds = 3,   -- after clearing received stacks from the outbox, before reading free slots
-    mail_before_close_wait_seconds = 5,    -- before closing a box that sent something (and before a logout after it)
+    mail_before_close_wait_seconds = 2,    -- before closing a box that sent something (and before a logout after it; v2.43.0 5 -> 2)
     mail_outbox_clear_timeout_seconds = 60, -- max wait for received stacks to really leave the outbox before filling it
     mail_outbox_clear_poll_seconds = 1,    -- how often the outbox is re-read while they leave
-    mail_outbox_stable_seconds = 5,        -- slots still in use that haven't changed for this long = sent mail not picked up yet (stop waiting)
+    mail_outbox_stable_seconds = 5,        -- slots still in use that haven't changed for this long = sent mail not picked up yet (stop waiting; real seconds since v2.43.0)
+    mail_outbox_confirm_tracking = true,   -- v2.43.0: stop waiting as soon as every slot a Confirm emptied reads empty (false = only the stable wait above)
     mail_set_retries = 3,                  -- a stack the outbox refuses (slot still clearing) is retried this many times...
     mail_set_retry_wait_seconds = 3,       -- ...after this wait + another outbox clear
     mail_send_retries = 3,                 -- a Send the server refuses (EF "Communications seem to be congested") is retried this many times (same wait)
@@ -193,17 +194,18 @@ local config = {
     mail_open_retry_wait_seconds = 5,      -- ...after this wait
     mail_open_settle_seconds = 3,          -- after the box opens, let the game's own window finish its reads (max wait)
     mail_open_quiet_seconds = 1,           -- ...but move on once no box packet has come in for this long (raise on slow connections)
-    mail_receive_after_send_wait_seconds = 10, -- the game needs 5-10s after sending before you can receive
+    mail_receive_after_send_wait_seconds = 7, -- the game needs 5-10s after sending before you can receive (v2.43.0: counted from the last Send, 10 -> 7; a box that won't open is retried)
     mail_receive_round_wait_seconds = 5,   -- pause between 8-slot receive rounds
     mail_receive_max_rounds = 12,          -- safety limit: rec checks again while the box is full, up to 12 x 8 = 96 stacks
     mail_stale_misses = 2,                 -- a tracked stack missing from a fully emptied box this many receives = a mistake, removed from tracking
     mail_stale_min_age_minutes = 10,       -- only stacks sent at least this long ago count a miss
     inventory_sort_wait_seconds = 2,       -- after sorting main inventory (merges split stacks) before planning mail
-    inventory_step_gap_seconds = 2,        -- pause between the inv steps
+    inventory_step_gap_seconds = 0.5,      -- pause between the inv steps (v2.39.0: was 2)
     org_move_delay_seconds = 0.8,          -- pause between item moves
     org_move_verify_seconds = 4,           -- wait for a move to show up before calling that bag unusable here
     sell_shop_open_timeout_seconds = 8,    -- after the menu keys, max wait for the moogle's shop to open
-    sell_item_delay_seconds = 1,           -- pause between sold stacks (raise on slow PCs/connections)
+    sell_item_delay_seconds = 1,           -- max wait for the shop's "sold" answer per stack (inv v4.19.0; raise on slow connections)
+    sell_item_min_gap_seconds = 0.25,      -- then this pause before the next stack
     drop_item_delay_seconds = 0.5,         -- pause between dropped stacks (//gh drop)
     auto_drop_refresh_seconds = 30,        -- auto_drop re-reads ItemTable.lua's drop list at most this often
     -- Max wait for text after interacting with the moogle.
@@ -363,6 +365,49 @@ local config = {
     xy_plateau_epsilon_yalms = 0.1, -- must get at least this much closer to count as progress
     -- The game allows interaction under 6 yalms; 5.5 leaves margin.
     interact_distance = 5.5,
+
+    -- v2.35.0 FAST MODE (fast.lua): the garden's menus are answered with
+    -- packets instead of key presses (no menus or text on screen). Any
+    -- step that meets something unexpected falls back to the keys.
+    -- //gh fast on|off and //gh fast <step> on|off switch it (saved in
+    -- data/fast.lua); false here turns it off completely.
+    fast_mode = true,
+    fast_reply_seconds = 3,            -- max wait for the game's answer to a talk / trade / choice
+    fast_dig_interval_seconds = 0.8,   -- vein/grove: pause between digs (the client's own pace is ~1s)
+    fast_arrival_quiet_seconds = 1.5,  -- arrival: no event/inventory packet for this long = loaded
+    -- Fewest free main-inventory slots to start a step by packet (else
+    -- the key path runs it): one furrow harvest, one vein/grove dig, the
+    -- pond's / net's whole catch, one flotsam item.
+    fast_min_free_slots = {furrow = 6, dig = 4, pond = 10, net = 10, flotsam = 2},
+    fast_node_move_wait_seconds = 15,  -- vein/grove moved to its other spot: max wait for it to show
+    fast_handback_seconds = 1.5,       -- pause (then re-target) before a step goes back to the keys
+    fast_moogle_shop_option = 0x0FFE00FF, -- Green Thumb Moogle menu 1016 -> Buy/Sell shop (retail capture)
+    fast_moogle_exit_option = 0x0FFB00FF, -- v2.40.0: menu 1016 -> "Whence I came." (book trip; retail capture)
+    fast_moogle_other_retries = 2,        -- v2.44.0: the moogle answers his first talk after a zone-in with menu 2029 - end it and talk again this many times
+
+    -- v2.41.0 (Mark): frame rate every character runs at, set after each
+    -- login (and when GardenHelper loads): '60', 'uncapped' or '' (leave
+    -- it alone). Sets Windower's Config plugin (config FrameRateDivisor)
+    -- and, when the FastCS addon is loaded, its saved default for this
+    -- character too - FastCS puts the frame rate back to its own default
+    -- after every cutscene/menu and zone (its global default is 30 FPS).
+    login_frame_rate = '60',
+    -- v2.42.0: the book check is done by packet when the Skipper Moogle's
+    -- menu is exactly the one that last meant "nothing in stock"; the keys
+    -- check it again at least this often (days) and whenever it differs.
+    books_packet_check_max_days = 7,
+    fast_dinghy_talk_distance = 5,        -- v2.47.0: Port Dinghy within this many yalms = talked to by packet, no targeting
+    port_dinghy_target_attempts = 3,      -- v2.47.0: walk + target tries on the Port Dinghy before giving up...
+    port_dinghy_retry_seconds = 2,        -- ...this far apart
+    books_packet_buy = true,              -- v2.46.0: read the Skipper Moogle's book bits; nothing to buy / buy by packet (the keys check every books_packet_check_max_days)
+    login_frame_rate_delay_seconds = 8,   -- after login, before setting it
+    -- v2.36.0 (Mark): when the zone-in packets show the garden is loaded and
+    -- the Green Thumb Moogle + furrow 1 are there, skip the moogle target /
+    -- hold / Escape / re-target / hold check. false = always do that check.
+    fast_arrival_skip_moogle_check = true,
+    -- v2.38.0 (Mark): every garden has at least one furrow - when none is
+    -- found (still loading), look again every 3s for up to this long.
+    furrow_find_max_seconds = 60,
 
     -- "Target out of range." on an interaction's first press (or an /item)
     -- = walk closer (next distance in out_of_range_walk_distances, then
@@ -788,6 +833,8 @@ local status_defaults = {
     books_last_checked_date = '', books_last_checked_at = '', books_last_checked_epoch = 0,
     books_last_result = '', books_last_purchased = '', books_disabled = false, books_unknown = false,
     books_attempt_date = '', books_attempt_count = 0, books_gave_up_date = '', books_auto = false,
+    books_none_sig = '', books_none_sig_epoch = 0,   -- v2.42.0: Skipper Moogle menu that meant "nothing in stock"
+    books_key_check_epoch = 0,   -- v2.46.0: last finished key check of the books (packet check trusts the bits for 7 days after)
     -- Node fertilizer: garden day it is still due (read by //gh duecheck)
     -- and failed tries today (node_fertilize_daily_attempts).
     node_fert_due_date = '', node_fert_tries_date = '', node_fert_tries = 0,
@@ -825,6 +872,9 @@ for _, m in ipairs({'vein', 'pond', 'grove', 'flotsam', 'net', 'crystals'}) do
             unknown = false, disabled = false}) do
         status_defaults[m .. '_' .. field] = value
     end
+    if m == 'vein' or m == 'grove' then
+        status_defaults[m .. '_max_object'] = 0   -- v2.37.0: highest #N object ever seen
+    end
     if m ~= 'crystals' then
         status_defaults[m .. '_last_rank'] = 0
         status_defaults[m .. '_done_today'] = false
@@ -861,6 +911,7 @@ local saved_status = winconfig.load(status_defaults)
 local function log(message, color)
     color = color or 200
     windower.add_to_chat(color, 'GardenHelper: ' .. message)
+    if state.cap_note then state.cap_note('GH', message) end   -- v2.34.0 capture.lua
 end
 
 local function debug_log(message)
@@ -1297,6 +1348,8 @@ end
 -- Presses a key (Windower key-map name) and waits settle seconds.
 local CURSOR_SETTLE_SECONDS = 1.0
 local function press_key(key, settle)
+    if state.cap_note then state.cap_note('KEY', key) end   -- v2.34.0 capture.lua
+    state.last_key_clock = os.clock()   -- v2.42.0 (clear_cursor_state)
     windower.send_command('setkey ' .. key .. ' down')
     coroutine.sleep(0.1)
     windower.send_command('setkey ' .. key .. ' up')
@@ -1305,6 +1358,15 @@ end
 
 -- Escape x2 to close any leftover menu/cursor before interacting.
 local function clear_cursor_state()
+    -- v2.42.0: fast mode opens no menus - skip the two Escapes (0.8s, ~15
+    -- times a run) unless a key was pressed in the last 5s or the client
+    -- is in an event.
+    if state.fast and state.fast.enabled and state.fast.enabled('furrow') and not config.always_clear_cursor then
+        local p = windower.ffxi.get_player()
+        if (not p or p.status ~= 4) and os.clock() - (state.last_key_clock or -100) > 5 then
+            return
+        end
+    end
     press_key('escape', 0.3)
     press_key('escape', 0.3)
 end
@@ -1420,6 +1482,23 @@ end
 -- probe (debug lines only). Only the first find per command run is logged.
 local function find_furrow(furrow_name, furrow_number, quiet)
     local furrow = FURROWS[furrow_number]
+    -- v2.39.0: fast mode talks to furrows by entity id - loaded and
+    -- targetable is enough, no target cursor (Smithvf: the targeting
+    -- probe failed 3s per furrow right after arrival).
+    if state.fast and state.fast.enabled and state.fast.enabled('furrow') then
+        local m = windower.ffxi.get_mob_by_id(furrow.id)
+        if m and m.valid_target ~= false and (m.name == nil or m.name == furrow_name) then
+            state.furrows_found[furrow_number] = true
+            if not state.running then return false end
+            if quiet or state.furrows_announced[furrow_number] then
+                debug_log('Found ' .. furrow_name .. ' (loaded)')
+            else
+                log('Found ' .. furrow_name)
+                state.furrows_announced[furrow_number] = true
+            end
+            return true
+        end
+    end
     debug_log('Targeting ' .. furrow_name .. ' by id ' .. furrow.id)
     local ok, target = settarget_confirm(furrow.id, furrow_name)
     state.furrows_found[furrow_number] = ok
@@ -2884,6 +2963,11 @@ end
 -- sequence.
 
 local function run_key_sequence(steps, max_wait_per_press)
+    -- v2.35.0: a furrow menu fast.lua left open - these keys were its exit.
+    if state.fast and state.fast.session_open and state.fast.session_open() then
+        state.fast.close()
+        return {}
+    end
     local range_target = current_interaction_target()
     local range_attempt = 0
     state.out_of_range_failed = false
@@ -2937,7 +3021,8 @@ local function run_key_sequence(steps, max_wait_per_press)
 
             local lines_before = #state.captured_lines
             local distinct_before = distinct_count()
-        
+            if state.cap_note then state.cap_note('KEY', key) end   -- v2.34.0 capture.lua
+            state.last_key_clock = os.clock()   -- v2.42.0
             windower.send_command('setkey ' .. key .. ' down')
             coroutine.sleep(0.1)
             windower.send_command('setkey ' .. key .. ' up')
@@ -3011,6 +3096,10 @@ end
 -- (the Down is a guess - not seen live yet). Returns the lines captured
 -- by the exit (can hold the sprout line).
 local function run_exit_sequence(state_name, max_wait_per_press)
+    if state.fast and state.fast.session_open and state.fast.session_open() then
+        state.fast.close()   -- v2.35.0: the sprout line is already in the detect lines
+        return {}
+    end
     local growing = (state_name == 'growing_unfertilized' or state_name == 'growing_fertilized')
     if not growing and state_name ~= 'ready' then
         return run_key_sequence(EXIT_SEQUENCES[state_name], max_wait_per_press)
@@ -3067,6 +3156,13 @@ end
 --    logged in): wait furrow_detect_retry_wait, target it again, retry
 --    (furrow_detect_no_text_retries).
 function FURROW_SYNC.detect(furrow, max_wait_per_press)
+    -- v2.35.0: by packet - the menu's own values, no keys (fast.lua).
+    if state.fast and state.fast.furrow_detect then
+        local fast_lines, fast_state = state.fast.furrow_detect(furrow)
+        if fast_lines then return fast_lines, fast_state end
+        -- v2.39.0: the keys below need the target (fast mode doesn't set it)
+        if furrow then settarget_confirm(furrow.id, furrow.name) end
+    end
     local name = furrow and furrow.name or 'Furrow'
     local retries = config.furrow_detect_no_text_retries or 0
     local lines = {}
@@ -3236,11 +3332,22 @@ sell_junk_to_moogle = function()
             walk_to_moogle_with_waypoint_fallback()
             debug_log('Talking to the moogle (attempt ' .. attempt .. '/' .. config.sell_junk_max_attempts .. ')...')
             INV.sell_arm()
-            local lines = run_key_sequence({'enter'}, config.sell_junk_max_wait_per_press)
+            -- v2.35.0: the shop opened by packet (menu 1016, option 255).
+            local fast_shop = state.fast and state.fast.moogle_shop and state.fast.moogle_shop(GREEN_THUMB_MOOGLE.id)
+            local lines
+            if fast_shop == 'open' then
+                lines = {config.sell_junk_standard_greeting}
+            elseif fast_shop == 'other' then
+                lines = {'(fast: the moogle answered with something other than his menu)'}
+            else
+                lines = run_key_sequence({'enter'}, config.sell_junk_max_wait_per_press)
+            end
 
             if lines_contain(lines, config.sell_junk_standard_greeting) then
-                log('Got the standard greeting - entering the Buy/Sell menu...')
-                run_key_sequence(config.sell_junk_menu_sequence, config.sell_junk_max_wait_per_press)
+                log(fast_shop == 'open' and 'Moogle shop opened by packet - selling...' or 'Got the standard greeting - entering the Buy/Sell menu...')
+                if fast_shop ~= 'open' then
+                    run_key_sequence(config.sell_junk_menu_sequence, config.sell_junk_max_wait_per_press)
+                end
                 local sold_ok, sold_err = INV.sell_at_shop()
                 if not sold_ok then
                     error_log('Sell: ' .. tostring(sold_err))
@@ -3322,11 +3429,50 @@ end
 -- wherever you are. Returns rank entry, variant.
 local function find_highest_ranked(prefix)
     local ranks = NODES[prefix].ranks
+    -- v2.37.0 (Mark): once a #N object (e.g. Vein #3) has been seen it is
+    -- always the one harvested - never a lower # while #N is moving
+    -- between its two spots. Wait for it instead (fast_node_move_wait_seconds).
+    local best_seen = tonumber(saved_status[prefix .. '_max_object']) or 0
+    local function highest_present()
+        for i = #ranks, 1, -1 do
+            for _, v in ipairs(ranks[i].variants) do
+                if entity_present(v.id) then return i end
+            end
+        end
+        return 0
+    end
+    if best_seen > 0 and highest_present() < best_seen then
+        log(NODES[prefix].full .. ' #' .. best_seen .. ' is not showing right now (moving?) - waiting for it...')
+        local waited, limit = 0, tonumber(config.fast_node_move_wait_seconds) or 15
+        while state.running and waited < limit and highest_present() < best_seen do
+            coroutine.sleep(0.25)
+            waited = waited + 0.25
+        end
+    end
+    -- v2.37.0: fast mode needs no targeting - the talk goes by entity id.
+    local fast = state.fast and state.fast.enabled and state.fast.enabled(prefix)
     for i = #ranks, 1, -1 do
+        if i < best_seen then
+            error_log(NODES[prefix].full .. ' #' .. best_seen .. ' did not show up - not harvesting a lower # (it will be tried again next time).')
+            return nil
+        end
         for _, v in ipairs(ranks[i].variants) do
             if not state.running then return nil end
-            if entity_present(v.id) and find_entity(v.id, v.name) then
+            if fast then
+                if entity_present(v.id) and navigate_to_entity(v.key, v.id, variant_label(v)) and state.running
+                    and entity_present(v.id) and ensure_in_interact_range(v.id, variant_label(v), nil) then
+                    if i > best_seen then
+                        saved_status[prefix .. '_max_object'] = i
+                        save_status()
+                    end
+                    return ranks[i], v
+                end
+            elseif entity_present(v.id) and find_entity(v.id, v.name) then
                 if position_at_node(v.key, v.id, v.name, variant_label(v), prefix) then
+                    if i > best_seen then
+                        saved_status[prefix .. '_max_object'] = i
+                        save_status()
+                    end
                     return ranks[i], v
                 end
                 debug_log(prefix .. ': ' .. v.key .. ' (rank #' .. ranks[i].rank .. ') targetable but not reachable - trying the next rank down')
@@ -3367,6 +3513,7 @@ local function use_item_on_target(item_name, max_wait)
     local lines = {}
     for attempt = 0, config.out_of_range_max_retries do
         local _
+        if state.cap_note then state.cap_note('ITEM', '/item "' .. item_name .. '" <t>') end   -- v2.34.0 capture.lua
         _, lines = capture_until(max_wait, nil, function() windower.chat.input('/item "' .. item_name .. '" <t>') end)
         coroutine.sleep(0.3)
         if not lines_contain(lines, config.out_of_range_phrases) then
@@ -3432,6 +3579,19 @@ local function fertilize_node_after_harvest(prefix)
     end
     log(label .. ': harvested today - using ' .. fert .. ' (have ' .. have .. ').')
 
+    -- v2.35.0: trade + close by packet (option 0).
+    if state.fast and state.fast.use_item then
+        local t = windower.ffxi.get_mob_by_target('t')
+        local fr, fl = state.fast.use_item(t and t.id, fert, 0, 'nodefert')
+        if fr == 'done' then
+            return finish('used', 'fertilized with ' .. fert .. '.')
+        elseif fr == 'refused' then
+            if lines_contain(fl, config.item_use_reject_phrase) then
+                return finish('already', 'game says it is already fertilized - recording as done for today.')
+            end
+            return finish(nil, 'the game refused ' .. fert .. ': ' .. (fl[#fl] or '?'))
+        end
+    end
     local all_lines, out_of_range = use_item_on_target(fert, 5)
     if out_of_range then
         return finish(nil, '"Target out of range" using ' .. fert .. ' - not fertilized.')
@@ -3485,7 +3645,16 @@ local function harvest_ranked(prefix)
     local stop_phrase = config[node.stop]
     local stopped, any_success = false, false
     local game_rank = nil
-    for attempt = 1, config.node_max_attempts do
+    -- v2.35.0: the whole harvest by packet (fast.lua); nil = key path.
+    local fast_res = state.fast and state.fast.ranked and state.fast.ranked(prefix, rank_entry, variant)
+    if fast_res then
+        stopped, any_success, game_rank = fast_res.stopped, fast_res.any_success, fast_res.game_rank
+        if state.inventory_full_hit then
+            windower.send_command('target clear')
+            return any_success
+        end
+    end
+    for attempt = 1, (fast_res and 0 or config.node_max_attempts) do
         if not state.running then return any_success end
         if not current_target_is(variant.id, variant.name) then
             find_entity(variant.id, variant.name)
@@ -3548,7 +3717,11 @@ local function harvest_simple(prefix)
     end
     log('Harvesting ' .. e.name .. '...')
     local done_phrase = config[node.done]
-    local lines = press_enter_cycle(config[node.waits], node.extra and config[node.extra], {done_phrase}, true)
+    -- v2.35.0: by packet (fast.lua); nil = key path.
+    local lines = state.fast and state.fast.simple and state.fast.simple(prefix, e)
+    if not lines then
+        lines = press_enter_cycle(config[node.waits], node.extra and config[node.extra], {done_phrase}, true)
+    end
     if state.inventory_full_hit then
         windower.send_command('target clear')
         return false
@@ -3674,6 +3847,15 @@ local function harvest_flotsam(force)
     end
 
     log('Harvesting ' .. FLOTSAM.name .. '...')
+
+    -- v2.35.0: by packet (fast.lua); not handled = key path below.
+    if state.fast and state.fast.flotsam then
+        local handled, obtained = state.fast.flotsam(FLOTSAM)
+        if handled then
+            windower.send_command('target clear')
+            return obtained
+        end
+    end
 
     local rest = {}
     for i = 2, #config.flotsam_press_waits do
@@ -3984,7 +4166,19 @@ local DAILY_NODE_MODULES = {'vein', 'pond', 'grove', 'flotsam', 'net'}
 -- config.sell_level, then inv (inventory_after_full - its sell step is the
 -- end-of-pass sell; otherwise a plain sell), RoE, memory check. force =
 -- ignore the done-today data (live "already done" text still counts).
-local function run_full_garden_pass(force)
+-- v2.39.0: pauses between furrow steps - short in fast mode (no menus to
+-- settle), the old length otherwise.
+state.furrow_pause = function(seconds)
+    if state.fast and state.fast.enabled and state.fast.enabled('furrow') then
+        coroutine.sleep(math.min(seconds, tonumber(config.fast_furrow_pause_seconds) or 0.3))
+    else
+        coroutine.sleep(seconds)
+    end
+end
+
+-- v2.34.0: the pass itself; run_full_garden_pass (below) wraps it with
+-- the step timing (capture.lua). A field, not a local (200-local limit).
+state.full_pass_inner = function(force)
     clear_cursor_state()
     windower.send_command('target clear')
     coroutine.sleep(0.2)
@@ -3992,6 +4186,14 @@ local function run_full_garden_pass(force)
     state.furrows_found = {false, false, false}
     sync_module_status_flags()
     log('Starting full Mog Garden pass' .. (force and ' (forced)' or '') .. ' (sell level ' .. config.sell_level .. ')...')
+    -- v2.37.0: say plainly whether the packets or the menu keys are used.
+    if not (state.fast and state.fast.enabled) then
+        error_log('Fast mode is NOT running (fast.lua did not load - see the load error) - this pass uses the menu keys.')
+    elseif not state.fast.enabled('furrow') then
+        log('Fast mode is off (//gh fast on) - this pass uses the menu keys.', 167)
+    else
+        log('Fast mode: on (menus answered by packet).')
+    end
     ASSIST.begin_run()
 
     -- pending = harvested since the last sell; non_furrow = by a module
@@ -4010,7 +4212,7 @@ local function run_full_garden_pass(force)
                 log('Inventory at ' .. string.format('%.0f', inventory_fill_ratio() * 100) .. '% (threshold ' ..
                     string.format('%.0f', config.sell_inventory_full_threshold * 100) .. '%) - selling now.')
             end
-            sell_junk_to_moogle()
+            state.cap.step('sell', sell_junk_to_moogle)
             pending, non_furrow = false, false
         else
             debug_log('Sell checkpoint (' .. checkpoint .. '): nothing harvested since the last sell - skipping.')
@@ -4020,7 +4222,7 @@ local function run_full_garden_pass(force)
     -- Books first: the trip sails to the Port zone and back, so it is done
     -- before harvesting (nothing picked up yet to carry around).
     if BOOKS.due() then
-        BOOKS.buy(false)
+        state.cap.step('books', BOOKS.buy, false)
         if not state.running then return end
         if not BOOKS.done_today() then
             BOOKS.note_failed()
@@ -4037,10 +4239,12 @@ local function run_full_garden_pass(force)
     -- run; all match = nothing to do. The node steps then skip their check.
     -- Assistant contracts first (recruiting puts a new assistant in the
     -- garden for the check below); most runs only look at the data.
+    state.cap.step_begin('assistants')
     ASSIST.emp.run(false)
     if not state.running then return end
     ASSIST.check_all()
     if not state.running then return end
+    state.cap.step_end('assistants')
 
     if not is_module_enabled('furrow') then
         log('Furrow: disabled for this character (characters.lua) - skipping.')
@@ -4054,8 +4258,10 @@ local function run_full_garden_pass(force)
             log('Furrows: not due yet - ' .. (hold_epoch and ('waiting until ' .. format_short_datetime(os.date('%Y-%m-%d %H:%M:%S', hold_epoch)) ..
                 ' so every furrow is harvested together (furrow_sync_hold).') or 'all recorded as still growing.'))
         else
+            state.cap.step_begin('furrows')
             approach_furrow(1)
             pending = run_single_furrow_pass(eff('seed'), eff('fertilizer'), force) or pending
+            state.cap.step_end('furrows')
         end
     end
     sync_module_status_flags()  -- fresh furrow ETA in settings.xml
@@ -4065,7 +4271,7 @@ local function run_full_garden_pass(force)
     for _, key in ipairs({'vein', 'pond', 'grove', 'crystals', 'flotsam', 'net'}) do
         if not state.running then return end
         local h = MODULE_HARVESTERS[key]
-        if run_module_if_enabled(key, h.label, function()
+        if state.cap.step(key, run_module_if_enabled, key, h.label, function()
             if key == 'crystals' then return h.fn(force, 'full') end
             return run_with_inventory_restart(h.label, function() return h.fn(force) end)
         end) then
@@ -4082,26 +4288,52 @@ local function run_full_garden_pass(force)
     if not state.running then return end
 
     local inventory_ran = false
+    -- v2.45.0 (Mark): RoE + Unity chat run between mail send and rec
+    -- (inv.lua before_rec) - rec has to wait after the last Send anyway.
+    -- Without a rec step they run after the inventory as before.
+    local roe_done = false
     if config.inventory_after_full then
-        INV.run(nil, true)
+        if config.roe_in_full then
+            INV.before_rec = function()
+                roe_done = true
+                state.cap.step('roe', ROE.run, false)
+            end
+        end
+        state.cap.step('inventory', INV.run, nil, true)
+        INV.before_rec = nil
         inventory_ran = true
         if not state.running then return end
     end
-    if config.roe_in_full then
-        ROE.run(false)
+    if config.roe_in_full and not roe_done then
+        state.cap.step('roe', ROE.run, false)
         if not state.running then return end
     end
     -- Last step before "pass complete" (so a script waiting for that line
     -- logs out only after it): garbage collection (gc_at_end_of_full), then
     -- the memory check when turned on.
+    state.cap.step_begin('finish')
     MEMCHECK.in_full()
 
     refresh_findall_inventory()
     sync_module_status_flags()  -- this pass's results in settings.xml
     record_full_pass_complete()
+    state.cap.step_end('finish')
+    state.full_pass_completed = true
     state.running = false
     -- "(inventory done)" tells MuleLogger not to run //gh inv auto again.
     log('Full Mog Garden pass complete' .. (inventory_ran and ' (inventory done)' or '') .. '.')
+end
+
+-- //gh full: the pass plus its step timing (v2.34.0) - one "Timing:"
+-- line at the end and a line in data/timing.log, finished or not.
+local function run_full_garden_pass(force)
+    -- v2.38.0: claimed at once (the pass sets it after its first Escapes,
+    -- which left a gap for a second //gh full)
+    state.running = true
+    state.full_pass_completed = false
+    state.cap.run_begin(force and 'full force' or 'full')
+    state.full_pass_inner(force)
+    state.cap.run_end(state.full_pass_completed and 'complete' or 'stopped / not finished')
 end
 
 -- /item a seed or fertilizer on the targeted furrow and confirm its menu
@@ -4132,7 +4364,26 @@ local function use_item_on_furrow(item_name, furrow_number, verb, max_wait_per_p
     end
     log((verb == 'plant' and 'Planting ' or 'Fertilizing with ') .. item_name)
     debug_log('Have ' .. have .. ' of ' .. item_name .. ' in inventory')
-    local lines, out_of_range = use_item_on_target(item_name, 5)
+    -- v2.35.0: trade + "yes" by packet (plant = option 16, fertilize = 17).
+    local fast_result, fast_lines
+    if state.fast and state.fast.use_item and furrow_number and FURROWS[furrow_number] then
+        fast_result, fast_lines = state.fast.use_item(FURROWS[furrow_number].id, item_name, verb == 'plant' and 16 or 17, 'furrow')
+    end
+    if fast_result == 'done' then
+        return true, fast_lines
+    end
+    local lines, out_of_range
+    if fast_result == 'refused' then
+        lines, out_of_range = fast_lines, false
+        if not lines_contain(lines, config.item_use_reject_phrase) then
+            error_log('Could not ' .. verb .. ' - the game refused ' .. item_name .. ': ' .. (lines[#lines] or '?'))
+            return false
+        end
+    else
+        -- v2.39.0: /item needs the target (fast mode doesn't set it)
+        if furrow_number and FURROWS[furrow_number] then settarget_confirm(FURROWS[furrow_number].id, FURROWS[furrow_number].name) end
+        lines, out_of_range = use_item_on_target(item_name, 5)
+    end
     if out_of_range then
         error_log(item_name .. ': "Target out of range" - could not ' .. verb .. '.')
         return false
@@ -4228,7 +4479,9 @@ harvest_furrow = function(already_in_menu, furrow)
     -- The menu is open on "has matured!" either way now (detected here or by the caller).
     local menu_steps = {'enter', sprout_enter, 'enter', confirm_enter, 'escape'}
 
-    local lines = concat_lines(detect_lines, run_key_sequence(menu_steps, config.harvest_max_wait_per_press))
+    -- v2.35.0: harvested by packet when fast.lua opened the menu.
+    local fast_harvest = state.fast and state.fast.furrow_harvest and state.fast.furrow_harvest()
+    local lines = concat_lines(detect_lines, fast_harvest or run_key_sequence(menu_steps, config.harvest_max_wait_per_press))
     if config.debug_mode and #lines > 0 then
         debug_log('Harvest captured text:')
         print_captured_lines(debug_log, '  ', lines)
@@ -4359,7 +4612,7 @@ local function furrow_after_harvest(furrow, harvest_lines)
     log(furrow.name .. ': multi-harvest seed - ' ..
         (after and (after .. ' more harvest' .. (after == 1 and '' or 's') .. ' to come') or 'harvests left not read') ..
         '. Not planting or fertilizing - inspecting it for the next harvest time...')
-    coroutine.sleep(2)
+    state.furrow_pause(2)
     local real = live_probe_furrow(furrow)
     if real == 'empty' or real == 'fertilized_empty' then
         log(furrow.name .. ': inspection says ' .. real .. ' - the seed is done after all, planting.')
@@ -4402,7 +4655,7 @@ handle_furrow_for_start = function(furrow, seed_name, fertilizer_name, force)
             error_log(furrow.name .. ' not found when trying to plant - skipping')
             return
         end
-        coroutine.sleep(1)
+        state.furrow_pause(1)
 
         -- Already fertilized, no seed: plant only; the seed grows fertilized,
         -- so harvest time = now + fertilize_wait_time (or the game's time).
@@ -4421,7 +4674,7 @@ handle_furrow_for_start = function(furrow, seed_name, fertilizer_name, force)
         local planted, plant_lines = plant_seed(seed_name, furrow.number)
         if planted then
             record_furrow_state(furrow.number, 'growing_unfertilized', plant_lines, seed_name)
-            coroutine.sleep(2)
+            state.furrow_pause(2)
 
             -- v2.19.0: the only place furrows are fertilized automatically -
             -- right after planting, while the seed is surely growing (never
@@ -4431,7 +4684,7 @@ handle_furrow_for_start = function(furrow, seed_name, fertilizer_name, force)
                 log(furrow.name .. ': recorded as "' .. tostring(saved_status[key .. 'state']) .. '" after planting, not growing unfertilized - not fertilizing.', 167)
             elseif eff('use_fertilizer') then
                 if find_furrow(furrow.name, furrow.number) then
-                    coroutine.sleep(1)
+                    state.furrow_pause(1)
                     local fertilized, fertilize_lines = fertilize_furrow(fertilizer_name, furrow.number)
                     if fertilized then
                         record_furrow_state(furrow.number, 'growing_fertilized', fertilize_lines, nil, fertilizer_name)
@@ -4463,13 +4716,13 @@ handle_furrow_for_start = function(furrow, seed_name, fertilizer_name, force)
         elseif inferred == 'ready' then
             log(furrow.name .. ': recorded status says ready - harvesting')
             if find_furrow(furrow.name, furrow.number) then
-                coroutine.sleep(1)
+                state.furrow_pause(1)
                 local harvest_ok, harvest_lines = harvest_furrow(nil, furrow)
                 if harvest_ok then
                     harvested = true
                     local after = furrow_after_harvest(furrow, harvest_lines)
                     if after == 'empty' or after == 'fertilized_empty' then
-                        coroutine.sleep(2)
+                        state.furrow_pause(2)
                         plant_and_maybe_fertilize()
                     end
                 elseif saved_status['furrow_' .. furrow.number .. '_state'] == 'fertilized_empty' then
@@ -4480,7 +4733,7 @@ handle_furrow_for_start = function(furrow, seed_name, fertilizer_name, force)
                 elseif saved_status['furrow_' .. furrow.number .. '_state'] == 'empty' then
                     -- Pre-harvest check found it empty (e.g. harvested by hand): plant it.
                     log(furrow.name .. ': empty - planting')
-                    coroutine.sleep(2)
+                    state.furrow_pause(2)
                     plant_and_maybe_fertilize()
                 end
             else
@@ -4515,7 +4768,7 @@ handle_furrow_for_start = function(furrow, seed_name, fertilizer_name, force)
             harvested = true
             local after = furrow_after_harvest(furrow, concat_lines(lines, harvest_lines))
             if after == 'empty' or after == 'fertilized_empty' then
-                coroutine.sleep(2)
+                state.furrow_pause(2)
                 plant_and_maybe_fertilize()
             end
         elseif saved_status['furrow_' .. furrow.number .. '_state'] == 'fertilized_empty' then
@@ -4571,7 +4824,7 @@ reconcile_furrow_data = function(skip_status_probe)
                 found[furrow.number] = true
                 count = count + 1
             end
-            coroutine.sleep(0.3)
+            state.furrow_pause(0.3)
         end
         windower.send_command('target clear')
         return found, count
@@ -4604,6 +4857,23 @@ reconcile_furrow_data = function(skip_status_probe)
         log('Reusing the furrow list checked ' .. cache_age .. 's ago instead of re-checking (avoids re-poking furrows already confirmed this login).')
     else
         available, available_count = probe_existence()
+
+        -- v2.38.0 (Mark, Woodvf): every garden has at least one furrow, so
+        -- none found = not loaded yet. Keep looking (every 3s, up to
+        -- furrow_find_max_seconds) instead of recording them as missing.
+        local looked = 0
+        while state.running and available_count == 0 and looked < (config.furrow_find_max_seconds or 60) do
+            if looked == 0 then
+                log('No furrows found yet - the garden is probably still loading. Looking again every 3s (up to ' .. (config.furrow_find_max_seconds or 60) .. 's)...')
+            end
+            coroutine.sleep(3)
+            looked = looked + 3
+            available, available_count = probe_existence()
+        end
+        if available_count == 0 and state.running then
+            error_log('Still no furrows found after ' .. looked .. 's - leaving them as they were recorded (not marking them missing).')
+            return nil
+        end
 
         -- Furrows unlock in order: a gap (#3 found, #2 not) means entities are
         -- still loading - retry.
@@ -4815,12 +5085,43 @@ end
 -- loaded a while. Returns ok (false = stopped) and loaded (the moogle
 -- check passed, or was not needed).
 local function wait_for_entities_settled(first_node_id, force)
-    if state.last_arrival_epoch then
+    -- v2.36.0 (Mark): the zone-in packets decide (fast.lua) - garden
+    -- drawn, inventory in, arrival event over, Green Thumb Moogle and
+    -- furrow 1 loaded. Then neither the fixed wait nor the moogle target
+    -- check is needed (fast_arrival_skip_moogle_check).
+    local fast_loaded = false
+    -- v2.44.0: //gh loaded (force - MuleLogger after every login) uses the
+    -- zone-in packets too (Seedsvf: fixed 45s wait, garden was ready ~22s sooner).
+    if in_mog_garden() and state.fast and state.fast.wait_zone_ready
+        and (force or state.arrival_confirmed_for ~= (state.last_arrival_epoch or 0)) then
+        local since = state.last_arrival_epoch and (os.time() - state.last_arrival_epoch) or 0
+        local cap = math.max(config.min_seconds_since_arrival - since, 3)
+        local ready, after = state.fast.wait_zone_ready(0.5, GREEN_THUMB_MOOGLE.id)
+        if not ready then
+            -- v2.38.0: say so - a silent wait looks like nothing happened
+            log('Waiting for the Mog Garden to finish loading (zone-in packets, up to ' .. cap .. 's)...')
+            ready, after = state.fast.wait_zone_ready(cap, GREEN_THUMB_MOOGLE.id)
+        end
+        if ready and windower.ffxi.get_mob_by_id(FURROWS[1].id) then
+            fast_loaded = true
+            log(string.format('Mog Garden loaded %.0fs after zoning in (zone-in packets).', after or 0))
+            if config.fast_arrival_skip_moogle_check ~= false then
+                state.arrival_confirmed_for = state.last_arrival_epoch or 0
+            end
+        end
+    end
+    if state.last_arrival_epoch and not fast_loaded then
         local elapsed = os.time() - state.last_arrival_epoch
         local remaining = config.min_seconds_since_arrival - elapsed
         if remaining > 0 then
-            log('Only ' .. elapsed .. 's since the last login/zone change - waiting ' .. remaining .. 's more for the Mog Garden to finish loading...')
-            coroutine.sleep(remaining)
+            do
+                elapsed = os.time() - state.last_arrival_epoch
+                remaining = config.min_seconds_since_arrival - elapsed
+                if remaining > 0 then
+                    log('Only ' .. elapsed .. 's since the last login/zone change - waiting ' .. remaining .. 's more for the Mog Garden to finish loading...')
+                    coroutine.sleep(remaining)
+                end
+            end
         end
     end
 
@@ -4832,7 +5133,8 @@ local function wait_for_entities_settled(first_node_id, force)
     -- has been loaded a while (was arrival_skip_check_after_seconds 60s),
     -- not after an addon reload. Each arrival must pass it once; a pass is
     -- remembered for that arrival (force = do it again anyway).
-    local need_moogle = force or state.arrival_confirmed_for ~= (state.last_arrival_epoch or 0)
+    local need_moogle = (force and not (fast_loaded and config.fast_arrival_skip_moogle_check ~= false))
+        or state.arrival_confirmed_for ~= (state.last_arrival_epoch or 0)
     local need_node = first_node_id ~= nil and windower.ffxi.get_mob_by_id(first_node_id) == nil
     if not need_moogle and not need_node then
         return true, true
@@ -4958,18 +5260,59 @@ local function enter_garden_from_port(zone)
 
     clear_cursor_state()
     if not state.running then return false end
-    if not position_at_node(key, e.id, e.name, key) then
-        if state.running then
-            error_log('Could not reach/target the Mog Dinghy in ' .. zone_name(zone) .. '.')
-        end
-        return false
-    end
 
-    log('Boarding the Mog Dinghy to the Mog Garden...')
-    state.expecting_zone = true
-    local before = state.zone_change_count
-    press_key('enter', config.menu_open_wait_seconds) -- "Move to a Mog Garden?"
-    press_key('enter', 0.5)                            -- "Most definitely!"
+    -- v2.47.0 (Mark: stuck targeting the Dinghy after the book check -
+    -- Woodvf 12/2, Port San d'Oria). The packet book check now finishes
+    -- ~9s after zoning in, and the target check on the Dinghy failed
+    -- within 3s, which stopped the pass. Fast mode: the Dinghy is a few
+    -- steps from the Skipper Moogle - if it is loaded and within
+    -- fast_dinghy_talk_distance, talk to it by packet (no target needed).
+    -- Otherwise / if that fails: walk + target, up to
+    -- port_dinghy_target_attempts times, port_dinghy_retry_seconds apart.
+    local before
+    local sailed = false
+    if state.fast and state.fast.dinghy and state.fast.enabled and state.fast.enabled('dinghy') then
+        local m = windower.ffxi.get_mob_by_id(e.id)
+        local dist = m and m.distance and math.sqrt(m.distance)
+        if m and m.index and m.index ~= 0 and dist and dist <= (tonumber(config.fast_dinghy_talk_distance) or 5) then
+            log('Boarding the Mog Dinghy to the Mog Garden...')
+            state.expecting_zone = true
+            before = state.zone_change_count
+            sailed = state.fast.dinghy(e.id, 1) and true or false
+            if not sailed then
+                state.expecting_zone = false
+                debug_log('Dinghy: no answer to the packet talk - walking + targeting instead.')
+            end
+        end
+    end
+    if not sailed then
+        local placed = false
+        local tries = tonumber(config.port_dinghy_target_attempts) or 3
+        for attempt = 1, tries do
+            if position_at_node(key, e.id, e.name, key) then placed = true break end
+            if not state.running then return false end
+            if attempt < tries then
+                debug_log('Dinghy: could not reach/target it (try ' .. attempt .. '/' .. tries .. ') - trying again.')
+                coroutine.sleep(tonumber(config.port_dinghy_retry_seconds) or 2)
+                clear_cursor_state()
+            end
+        end
+        if not placed then
+            if state.running then
+                error_log('Could not reach/target the Mog Dinghy in ' .. zone_name(zone) .. ' (' .. tries .. ' tries).')
+            end
+            return false
+        end
+
+        log('Boarding the Mog Dinghy to the Mog Garden...')
+        state.expecting_zone = true
+        before = state.zone_change_count
+        -- v2.35.0: by packet (menu 896, option 1); else the keys.
+        if not (state.fast and state.fast.dinghy and state.fast.dinghy(e.id, 1)) then
+            press_key('enter', config.menu_open_wait_seconds) -- "Move to a Mog Garden?"
+            press_key('enter', 0.5)                            -- "Most definitely!"
+        end
+    end
     local new_zone = wait_for_zone_change(before, config.zone_change_wait_seconds)
     state.expecting_zone = false
 
@@ -5217,6 +5560,11 @@ MEMCHECK = load_module('memcheck.lua')
 ASSIST = load_module('assistants.lua')
 -- employment.lua hangs off ASSIST (the main chunk is at Lua's 200-local limit).
 ASSIST.emp = load_module('employment.lua')
+-- v2.34.0: packet capture + step timing (fast mode step 1); on state for
+-- the same reason.
+state.cap = load_module('capture.lua')
+-- v2.35.0: fast mode (packets instead of menu keys); sets state.fast.
+load_module('fast.lua')
 -- v2.32.0: //gh update (Update.lua) hangs off GH for the same reason.
 GH.update = load_module('Update.lua')
 
@@ -5229,6 +5577,8 @@ local ARRIVAL_WAIT_EXEMPT_COMMANDS = {
     drop = true, roe = true, memory = true, memprobe = true, loaded = true,
     ephstock = true, ephcapture = true,   -- v2.29.0 (crystals.lua)
     update = true,                        -- v2.32.0 (Update.lua)
+    capture = true,                       -- v2.34.0 (capture.lua)
+    fast = true,                          -- v2.35.0 (fast.lua)
 }
 -- v2.22.0 (Mark): these work outside the garden too, so they never walk
 -- you in - but used IN the Mog Garden they wait for it to load (the
@@ -5322,6 +5672,8 @@ local function show_help()
         '  ephstock - read and save the Ephemeral Moogle\'s stock (crystals stored per element; also shown in //gh status). Ends with EphStockResult',
         '  ephwithdraw <element> [stacks] - take full stacks of clusters (144 crystals = 12 clusters each) out of the Ephemeral Moogle (MuleLogger //ml eph). Ends with EphWithdrawResult',
         '  ephcapture on|off - log the Ephemeral Moogle\'s packets to data/ephemeral_packets.log (to check a withdrawal done by hand)',
+        '  fast [on|off|status] / fast <step> on|off - fast mode: the garden\'s menus answered with packets instead of key presses (steps: arrival, furrow, vein, grove, pond, net, flotsam, nodefert, sell, crystals, dinghy; falls back to keys when anything looks off)',
+        '  capture on|off|status|mark <note> - log every garden menu packet, chat line and key press to data/event_packets.log (fast mode research; stays on through reloads / character changes until off). Every //gh full also logs step times (Timing: line, data/timing.log)',
         '  books [force|done|reset] - daily Skipper Moogle book check (sails to the Port and back); books = false in characters.lua skips it',
         '  sell - sell ItemTable.lua action "sell" items (and "save" above min_save), then drop. Mog Garden: walks to the Green Thumb Moogle. Anywhere else: preps them and sells at the next NPC vendor shop you open (sell cancel = call it off)',
         '  loaded - garden-loaded check now (arrival wait, target the Green Thumb Moogle, hold 1s, Escape, re-target, hold 1s); ends with GardenLoadedResult',
@@ -5502,7 +5854,21 @@ local function garden_command(...)
             if not entered then return end
         end
         local furrow_work = command:sub(1, 6) == 'furrow' or command == 'full' or command == 'force' or command == 'duecheck'
-        if not ARRIVAL_WAIT_EXEMPT_COMMANDS.garden_loaded_gate(command, furrow_work and FURROWS[1].id or nil) then return end
+        -- v2.38.0 (Mark, Woodvf: //gh full typed twice while the first was
+        -- waiting for the garden to load = two whole runs at once - double
+        -- talks, the vein walk into a wall, double mail). Only one command
+        -- may wait for the garden / run at a time.
+        if command ~= 'loaded' then
+            if busy() then return end
+            if state.gate_waiting then
+                log('Already waiting for the Mog Garden to load for //gh ' .. tostring(state.gate_waiting) .. ' - ignoring //gh ' .. command .. '.')
+                return
+            end
+        end
+        state.gate_waiting = command
+        local gate_ok = ARRIVAL_WAIT_EXEMPT_COMMANDS.garden_loaded_gate(command, furrow_work and FURROWS[1].id or nil)
+        state.gate_waiting = nil
+        if not gate_ok then return end
     elseif ARRIVAL_WAIT_EXEMPT_COMMANDS.garden_check_if_there[command] and not (sub and DATA_ONLY_SUBCOMMANDS[sub]) and in_mog_garden() and not state.running then
         if not ARRIVAL_WAIT_EXEMPT_COMMANDS.garden_loaded_gate(command, nil) then return end
     end
@@ -5737,6 +6103,24 @@ local function garden_command(...)
             log('EphStockResult: FAILED')
         end
 
+    elseif command == 'fast' then
+        -- //gh fast on|off|status, //gh fast <step> on|off (v2.35.0).
+        if not state.fast or not state.fast.command then error_log('fast.lua is not loaded.') return end
+        state.fast.command(sub ~= 'status' and sub or nil, args[3] and args[3]:lower() or nil)
+
+    elseif command == 'capture' then
+        -- //gh capture on|off|status|mark <note> (v2.34.0, capture.lua):
+        -- packets + chat + keys to data/event_packets.log for fast mode.
+        if sub == 'on' or sub == 'off' then
+            state.cap.set(sub == 'on')
+        elseif sub == 'mark' or sub == 'note' then
+            local note = {}
+            for i = 3, #args do table.insert(note, tostring(args[i])) end
+            state.cap.mark(#note > 0 and table.concat(note, ' ') or '(no text)')
+            return
+        end
+        state.cap.status()
+
     elseif command == 'ephcapture' then
         -- //gh ephcapture on|off (v2.29.0): log the Ephemeral Moogle's
         -- packets (talk, menu, choice, stock) to data/ephemeral_packets.log.
@@ -5963,7 +6347,21 @@ end)
 
 -- A new character logging in keeps this addon's Lua state: reset run
 -- state, reload saved_status and restore the furrowconfig defaults.
+-- v2.41.0: login_frame_rate (see config). FastCS gets 'fastcs fps ...'
+-- (saved per character); a "not loaded" FastCS only means a console line.
+state.apply_frame_rate = function()
+    local want = tostring(config.login_frame_rate or ''):lower()
+    local divisor = ({['60'] = 1, ['uncapped'] = 0, ['0'] = 0, ['1'] = 1})[want]
+    if not divisor then return end
+    windower.send_command('config FrameRateDivisor ' .. divisor)
+    if config.login_frame_rate_fastcs ~= false then
+        windower.send_command('fastcs fps ' .. (divisor == 0 and 'uncapped' or '60'))
+    end
+    log('Frame rate set to ' .. (divisor == 0 and 'uncapped' or '60 FPS') .. ' (login_frame_rate).')
+end
+
 windower.register_event('login', function(name)
+    coroutine.schedule(function() pcall(state.apply_frame_rate) end, tonumber(config.login_frame_rate_delay_seconds) or 8)
     refresh_character_file()
     state.running = false
     state.current_action = nil
@@ -6020,6 +6418,10 @@ windower.register_event('add item', state.km.item_event)
 windower.register_event('remove item', state.km.item_event)
 
 log('GardenHelper v' .. _addon.version .. ' loaded. Use //gh help for commands.')
+-- v2.41.0: frame rate also when GardenHelper loads while logged in
+if windower.ffxi.get_info().logged_in then
+    coroutine.schedule(function() pcall(state.apply_frame_rate) end, 2)
+end
 state.storage.record_later(3)   -- v2.26.0: already logged in when loaded
 
 --[[ Recent changes (full history: CHANGELOG.md)
@@ -6506,4 +6908,183 @@ state.storage.record_later(3)   -- v2.26.0: already logged in when loaded
     branch (or tag / GitHub Release) named vX.Y.Z and these use those;
     v2.32.0 (first with //gh update) is the oldest. Update.lua v1.2.0. Backup: backup/GardenHelper v2.32.0
     2026-11-21.lua, backup/Update v1.1.0 2026-11-21.lua.
+  v2.34.0 (2026-11-30) - Fast mode step 1: packet capture + step timing
+    (Mark: make full runs much faster by answering the garden's menus
+    with packets instead of key presses). New module capture.lua:
+    //gh capture on|off|status|mark <note> logs the talk / menu / choice
+    / trade / item-use / shop / result / inventory packets (parsed +
+    raw, NPC and item names), every chat line, GardenHelper's own lines,
+    each key it presses and each /item, to data/event_packets.log; stays
+    on through reloads and character changes (data/capture.lua). Every
+    //gh full now times its steps (books, assistants, furrows, vein,
+    pond, grove, crystals, flotsam, net, sell, inventory, roe, finish):
+    one "Timing:" line at the end and a line in data/timing.log - the
+    baseline for fast mode. Nothing about how a run plays changed.
+    Backup: backup/GardenHelper v2.33.0 2026-11-30.lua.
+  v2.35.0 (2026-12-01) - FAST MODE step 2 (Mark: much faster full runs;
+    built from his Fishvf capture, 779s baseline). New module fast.lua:
+    the garden's menus are answered with packets instead of key presses -
+    talk (0x01A) / trade (0x036), the menu (0x034/0x032) held back from
+    the client, the answer sent as 0x05B like the client does, results
+    read from 0x02A (items), 0x05C and 0x052. Furrows (state from the
+    menu's own values: seed, fertilizer, seconds left, sprouts; harvest,
+    plant, fertilize), vein / grove (dig after dig on one talk, no 16s
+    Enter cycles), pond, net, flotsam, node fertilizers, the moogle shop
+    (straight to Buy/Sell), crystal trades, both Mog Dinghies, and the
+    arrival wait (zone-in packets instead of a fixed 45s - also the Port
+    on the book trip). Anything unexpected ends the event cleanly and the
+    key-press code does that step as before. //gh fast on|off|status,
+    //gh fast <step> on|off (data/fast.lua); config.fast_* settings.
+    capture.lua v1.1.0: logs zone-in / inventory-done packets, marks
+    packets GardenHelper injected (GH) and fast.lua's steps (FAST).
+    Backup: backup/GardenHelper v2.34.0 2026-12-01.lua, backup/books,
+    crystals, capture v2.34.0 2026-12-01.lua.
+  v2.36.0 (2026-12-01) - Fast mode fixes from Mark's Fishvfi run (231s,
+    was 779s on Fishvf). fast.lua v1.1.0: vein / grove kept going after
+    the node moved - talking to the spot it just left gives a different
+    menu (vein 1062, grove 1037), which was read as "nothing left"; now
+    that menu (or 0x05C value 1 = 1) means "moved": close it, wait for the
+    other spot, keep digging (only 2-3 digs were done; rank 0/4 shown).
+    Moogle shop: the option is 0x0FFE00FF, not 255 (the packets library
+    shows 16 bits) - the shop never opened. Pond / net already done: the
+    game's own "too light" line is used (was a misleading "Target out of
+    range" + UNKNOWN). Flotsam "cannot obtain" (Rare/Ex held) goes to the
+    key path, which discards it. Every hand-back to the keys now waits
+    and re-targets first. Arrival (Mark): when the zone-in packets show
+    the garden loaded and the moogle + furrow 1 are there, the moogle
+    target check is skipped (fast_arrival_skip_moogle_check) - also for
+    //gh loaded, so MuleLogger v2.42.0 drops its 30s wait. Backup:
+    backup/GardenHelper v2.35.0 2026-12-01.lua, backup/fast v2.35.0 2026-12-01.lua.
+  v2.37.0 (2026-12-01) - fast.lua v1.1.0 never loaded (Windower's Lua has
+    no "goto": "'=' expected near 'continue'"), so Mark's forced Fishvfi
+    run used the menu keys everywhere - menus on screen, the shop menu,
+    and Enter landing on Vein #2 while #3 was moving. fast.lua v1.2.0
+    without goto. Vein/Grove (Mark): once a #N object has been seen
+    (vein_max_object / grove_max_object, saved per character) only #N is
+    harvested - if it is between spots GardenHelper waits for it, never
+    drops to a lower #. In fast mode the node is found and reached
+    without targeting. A full pass now says whether fast mode is on (an
+    error line if fast.lua did not load). Flotsam Rare/Ex duplicate
+    disposed of by packet (option 2, from this run's capture). Backup:
+    backup/GardenHelper v2.36.0 2026-12-01.lua, backup/fast v1.1.0 2026-12-01.lua.
+  v2.38.0 (2026-12-01) - Mark's Woodvf run: //gh full typed twice while
+    the first waited (silently) for the garden to load = two whole passes
+    at once - most of what went wrong (vein walk into a wall + vein
+    marked done, double talks, dinghy timeouts, furrows "not existing").
+    Now one garden command waits / runs at a time (a second gets a line
+    saying so), a run claims "running" at once, and the load wait says
+    it is waiting. Furrows: none found = still loading - look again every
+    3s up to furrow_find_max_seconds (60), never record all missing.
+    fast.lua v1.3.0: after a vein/grove move the other spot is talked to
+    as soon as it is loaded (was a 15s wait for "targetable"); "nothing"
+    right after a move = try again in 1s (up to 8). Book trip: the
+    Skipper Moogle is talked to by packet every second as soon as the
+    Port is drawn - his answer proves it is loaded; his menu stays on
+    screen and the book keys carry on (no zone wait, no target checks).
+    inv.lua v4.18.0: result BB / No Delivery items (Chukwa's Egg) are not
+    retried. Backup: backup/GardenHelper v2.37.0 2026-12-01.lua,
+    backup/fast v1.2.0, books v2.37.0, inv v4.17.1 (2026-12-01).
+  v2.39.0 (2026-12-01) - Speed-ups from Mark's Smithvf run (411s).
+    Garden arrival: ready when the garden's own arrival event (menu 1000
+    on yourself) is over, not when every bag has loaded (Smithvf: 32s ->
+    ~22s after zoning in). Fast mode furrows: found by "loaded" instead of
+    the target cursor (the start-of-run probe lost ~13s to 3s target
+    misses), shorter pauses between furrow steps (furrow_pause, 0.3s),
+    and a fast menu close releases after 0.3s (was 1s, ~40 closes a run).
+    Selling paced by the shop's answer (inv 4.19.0, ~0.5s a stack, was
+    1s); inventory step gap 2s -> 0.5s. fast.lua v1.4.0. Backup:
+    backup/GardenHelper v2.38.0 2026-12-01.lua, backup/fast v1.3.0, inv v4.18.0.
+  v2.40.0 (2026-12-01) - Book trip leaves through the Green Thumb Moogle
+    (Mark's capture, Smithvf 00:59: menu 1016, "Whence I came." = option
+    0x0FFB00FF, landed in Port Bastok) instead of walking ~25 yalms to the
+    Mog Dinghy. By packet, no menus; anything off = the Mog Dinghy as
+    before. Fast step "gtmexit" (//gh fast gtmexit off). fast.lua v1.5.0.
+    Backup: backup/GardenHelper v2.39.0 2026-12-01.lua, backup/books v2.39.0,
+    backup/fast v1.4.0 (2026-12-01).
+  v2.41.0 (2026-12-01) - Frame rate after every login (Mark: each
+    character at 60 FPS or uncapped). login_frame_rate ('60' default,
+    'uncapped', '' = off): 8s after login and when GardenHelper loads,
+    'config FrameRateDivisor 1|0' and 'fastcs fps 60|uncapped' - FastCS's
+    saved default (global 30 FPS, only Craftvf was uncapped) is what it
+    puts back after every cutscene, menu and zone, so it is set per
+    character too. Backup: backup/GardenHelper v2.39.0 2026-12-01.lua.
+  v2.42.0 (2026-12-01) - Book check by packet when nothing changed: the
+    Skipper Moogle's menu (held from the client) is compared with the one
+    that last meant "nothing in stock" (learned from the key check, per
+    character; your gil is left out) - same = done, no menu; different,
+    first time, or older than books_packet_check_max_days (7) = the key
+    check as before (it learns again). sell_level 1 (Mark). Fast mode
+    skips the two "clear the cursor" Escapes before each step when no key
+    was pressed in the last 5s and no event is running. capture.lua
+    v1.2.0 logs the Delivery Box packets (0x04B / 0x04D) for the mail
+    speed-up. fast.lua v1.6.0. Backup: backup/GardenHelper v2.41.0 2026-12-01.lua,
+    books v2.40.0, fast v1.5.0, capture v1.1.0.
+  v2.43.0 (2026-12-01) - Mail speed-up from the Cookvf capture (inventory
+    131s, of it ~14s waiting on an outbox that held only 2 old unclaimed
+    stacks, ~8s per stack sent, 9s before close, 9s before rec, ~3s per
+    stack received). inv.lua v4.20.0: the outbox clear waits only for the
+    slots a Confirm emptied (the game's box window confirms picked-up mail
+    by itself), rec waits from the last Send. mail_step_delay_seconds
+    1 -> 0.4, mail_after_send_wait_seconds 3 -> 1,
+    mail_before_close_wait_seconds 5 -> 2, mail_receive_after_send_wait_seconds
+    10 -> 7, new mail_outbox_confirm_tracking (true). Backup:
+    backup/GardenHelper v2.42.0 2026-12-01.lua, backup/inv v4.19.0 2026-12-01.lua.
+  v2.44.0 (2026-12-01) - Book trip leaves by the Green Thumb Moogle again
+    (Mark: still walking to the Mog Dinghy). His first talk after each
+    zone-in answers with menu 2029, not his menu 1016 (every character in
+    the 12/1 captures) - fast.lua v1.7.0 ends it (option 0) and talks
+    again (fast_moogle_other_retries, 2); the second talk is 1016. Same for
+    the Buy/Sell shop (it used to fall back to Escapes, ~6s). //gh loaded
+    (MuleLogger after login) now uses the zone-in packets too instead of
+    the fixed min_seconds_since_arrival (45s) wait, and skips the moogle
+    target check when they confirm the garden (fast_arrival_skip_moogle_check)
+    - Seedsvf: garden ready 02:34:08, check passed 02:34:30. Backup:
+    backup/GardenHelper v2.43.0 2026-12-01.lua, backup/fast v1.6.0 2026-12-01.lua.
+  v2.45.0 (2026-12-01) - //gh full sets the RoE objectives and sends the
+    Unity chat line between mail send and rec (Mark): rec waits
+    mail_receive_after_send_wait_seconds (7) after the last Send anyway,
+    so the RoE step (~9s) now fills that wait. No rec step (switched off)
+    = RoE after the inventory as before. The timing line's "inventory"
+    now includes "roe". inv.lua v4.21.0 (before_rec). Backup:
+    backup/GardenHelper v2.44.0 2026-12-01.lua, backup/inv v4.20.0 2026-12-01.lua.
+  v2.46.0 (2026-12-01) - Books by packet, from Mark's purchase captures
+    (Cookvf, Gearvf, Craftvf): value 1 of the Skipper Moogle's menu has
+    one bit per book (0x02 << option, options 0-5); all set (0x7E) =
+    nothing in stock. A clear bit is bought by packet (menu choice n,
+    automated; the server answers message 43749 with the key item) - 0x72
+    = Verdant and Verdon'ts (1) + The Gusgen Mines Tragedy (2), 0x5E =
+    Encyclopedia Icthyonnica (4). Unconfirmed purchase = the keys take
+    over. The keys still check every books_packet_check_max_days (7)
+    (books_key_check_epoch). The v2.42.0 "same menu" key used values 3-7,
+    which change on every talk, so it never matched - now menu + values
+    0-1 (fallback, books_packet_buy = false). fast.lua v1.8.0
+    (skipper_buy). Backup: backup/GardenHelper v2.45.0 2026-12-01.lua,
+    backup/books v2.45.0 2026-12-01.lua, backup/fast v1.7.0 2026-12-01.lua.
+  v2.47.0 (2026-12-02) - Port Dinghy no longer stops the pass (Mark:
+    stuck targeting the Dinghy after the book check; Woodvf 12/2 in Port
+    San d'Oria, Fishvfi earlier in Port Windurst). The packet book check
+    ends ~9s after zoning in and the Dinghy target check failed within
+    3s - one try, then "Could not reach/target the Mog Dinghy" ended the
+    pass. Fast mode now talks to the Dinghy by packet when it is loaded
+    and within fast_dinghy_talk_distance (5) - it stands a few steps from
+    the Skipper Moogle - no targeting. Otherwise / if no answer: walk +
+    target up to port_dinghy_target_attempts (3) times,
+    port_dinghy_retry_seconds (2) apart. Backup:
+    backup/GardenHelper v2.46.0 2026-12-02.lua.
+  v2.48.0 (2026-12-05) - Expired assistant contracts (Mark: what happens
+    when Kuyin's ends but the others still run?). An expired assistant
+    leaves the garden but stays recruited - the moogle's menu keeps it in
+    its recruited mask and his assistant list (Shadowhammer 12/4: mask 07,
+    all three gone from the garden). Going by the garden alone, GH counted
+    it as never recruited: it dropped out of "contract extension needed"
+    (and MuleLogger's X / //ml extend), and every moogle-list position
+    after it was one row off - //gh emp extend would have opened Kuyin's
+    entry for Susuroon, the notice setting pressed on an assistant instead
+    of the notice line. employment.lua now saves the moogle's recruited
+    mask on every talk and counts mask OR garden as recruited; spare
+    unlock-item trades only go to assistants in the garden. Harvests and
+    the other assistants were never affected. assistants.lua says
+    "contract expired - not in the garden until it is extended" instead
+    of "not unlocked yet?". Backup: backup/GardenHelper v2.47.0,
+    employment v2.47.0, assistants v2.47.0 (2026-12-05).
 ]]

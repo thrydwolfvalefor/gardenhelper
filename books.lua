@@ -105,6 +105,12 @@ end
 -- Port zone arrival for the book trip: poll for the Skipper Moogle and
 -- go once the target holds port_confirm_rounds times in a row.
 local function wait_for_port_skipper(skipper)
+    -- v2.35.0: wait for the Port to really finish loading (fast.lua's
+    -- zone-in watch) before the target checks, instead of retrying them.
+    if state.fast and state.fast.wait_zone_ready then
+        local ready, after = state.fast.wait_zone_ready(config.port_arrival_max_seconds, skipper.id)
+        if ready then debug_log(string.format('Books: Port loaded %.0fs after zoning in (fast check).', after or 0)) end
+    end
     local started = os.time()
     local deadline = started + config.port_arrival_max_seconds
     local rounds_ok = 0
@@ -157,6 +163,32 @@ local function buy_books(force)
 
     local zone, mog_house = current_zone()
 
+    -- v2.40.0 (Mark): leave through the Green Thumb Moogle ("Whence I
+    -- came.", by packet) - he is a few steps away where the run starts,
+    -- the Mog Dinghy ~25 yalms. Anything off = the Mog Dinghy below.
+    if zone == MOG_GARDEN_ZONE_ID and state.fast and state.fast.moogle_exit and state.fast.enabled('gtmexit') then
+        local gtm = ENTITIES['GreenThumb']
+        if gtm and gh.navigate_to_entity('GreenThumb', gtm.id, 'Green Thumb Moogle')
+            and gh.ensure_in_interact_range(gtm.id, 'Green Thumb Moogle', nil) then
+            log('Books: leaving through the Green Thumb Moogle ("Whence I came.")...')
+            state.expecting_zone = true
+            local before = state.zone_change_count
+            if state.fast.moogle_exit(gtm.id) then
+                local new_zone = wait_for_zone_change(before, config.zone_change_wait_seconds)
+                state.expecting_zone = false
+                if new_zone then
+                    zone, mog_house = current_zone()
+                    if not zone then zone = new_zone end
+                else
+                    error_log('Books: the Green Thumb Moogle did not send you out - trying the Mog Dinghy.')
+                end
+            else
+                state.expecting_zone = false
+                debug_log('Books: no "Whence I came." from the Green Thumb Moogle - using the Mog Dinghy.')
+            end
+        end
+    end
+
     if zone == MOG_GARDEN_ZONE_ID then
         local dinghy = ENTITIES['GardenDinghy']
         if not dinghy or not position_at_node('GardenDinghy', dinghy.id, dinghy.name, 'Mog Dinghy') then
@@ -169,6 +201,9 @@ local function buy_books(force)
         -- "Target out of range." = walk closer and try the Dinghy again.
         gh.range_retry(dinghy.id, dinghy.name, function()
             local range_count = gh.out_of_range_count()
+            -- v2.35.0: by packet (menu 1015, option 1 = "Whence I came.").
+            if state.fast and state.fast.dinghy and state.fast.dinghy(dinghy.id, 1) then return true end
+            if gh.out_of_range_count() ~= range_count then return false end
             press_key('enter', config.menu_open_wait_seconds) -- "Set sail to where?"
             if gh.out_of_range_count() ~= range_count then return false end
             press_key('down')                                  -- "Whence I came."
@@ -200,20 +235,124 @@ local function buy_books(force)
         return false
     end
 
-    if not wait_for_port_skipper(skipper) then
+    -- v2.38.0 (Mark): the Skipper Moogle answering a talk (by packet,
+    -- every second) proves the Port is loaded - no zone wait, no target
+    -- checks. His menu is left on screen and the key steps carry on.
+    local talked = false
+    if state.fast and state.fast.talk_passthrough and state.fast.enabled and state.fast.enabled('books') then
+        state.captured_lines = {}
+        state.capturing_text = true
+        -- v2.42.0: his menu is held from the client first - if it is exactly
+        -- the menu that last meant "nothing in stock" (learned from the key
+        -- check, renewed every books_packet_check_max_days), done by packet.
+        local r = state.fast.talk_passthrough(skipper.id, skipper.name, config.port_arrival_max_seconds, true)
+        -- v2.46.0 (Mark's purchases, 12/1 captures): value 1 of his menu
+        -- has one bit per book, 0x02 << option (options 0-5) - set = nothing
+        -- to buy there, all six set (0x7E) = "nothing in stock". A clear bit
+        -- is bought by packet (option n, automated; the server answers with
+        -- the key item). Seen: 0x72 -> options 1 (Verdant and Verdon'ts) +
+        -- 2 (The Gusgen Mines Tragedy), 0x5E -> 4 (Encyclopedia Icthyonnica).
+        -- The keys still check every books_packet_check_max_days (7), and
+        -- take over whenever a packet purchase isn't confirmed.
+        if r == true and state.fast.session_open() and config.books_packet_buy ~= false then
+            local since = state.last_arrival_epoch and (os.time() - state.last_arrival_epoch) or nil
+            local m = state.fast.last_menu and state.fast.last_menu[skipper.id]
+            local bits = m and m.params and m.params[1]
+            -- (before v2.46.0 only a "nothing in stock" key check was dated)
+            local key_epoch = math.max(tonumber(saved_status.books_key_check_epoch) or 0, tonumber(saved_status.books_none_sig_epoch) or 0)
+            local key_age_days = (os.time() - key_epoch) / 86400
+            if bits and bits >= 0 and bits <= 0x7F then
+                local missing = {}
+                for n = 0, 5 do
+                    if math.floor(bits / (2 ^ (n + 1))) % 2 == 0 then table.insert(missing, n) end
+                end
+                if #missing == 0 and key_age_days < (tonumber(config.books_packet_check_max_days) or 7) then
+                    state.fast.close(nil, 0x40000000)
+                    state.capturing_text = false
+                    log('Books: the Skipper Moogle answered (' .. (since and (since .. 's after arrival') or 'Port loaded') ..
+                        ') - every book already bought, nothing in stock (checked by packet).')
+                    record_books_result('checked', '')
+                    log('Books: ' .. books_status_text() .. '.')
+                    if not state.running then return false end
+                    enter_garden_from_port(zone)
+                    return false
+                elseif #missing > 0 then
+                    local ki_res = require('resources').key_items
+                    local bought, failed_opt = {}, nil
+                    for _, n in ipairs(missing) do
+                        if not state.running then break end
+                        local ki = state.fast.skipper_buy(n)
+                        if ki then
+                            local name = ki_res[ki] and ki_res[ki].en or ('key item ' .. tostring(ki))
+                            table.insert(bought, name)
+                            log('Books: bought "' .. name .. '" (by packet).')
+                        else
+                            failed_opt = n
+                            break
+                        end
+                    end
+                    if failed_opt == nil and state.running then
+                        state.fast.close(nil, 0)
+                        state.capturing_text = false
+                        record_books_result('purchased', table.concat(bought, ', '))
+                        log('Books: ' .. books_status_text() .. '.')
+                        enter_garden_from_port(zone)
+                        return true
+                    end
+                    -- not confirmed (not enough gil? not in stock after all?) - the keys take over
+                    debug_log('Books: packet purchase of book option ' .. tostring(failed_opt) .. ' not confirmed - asking with the keys.')
+                    state.books_packet_bought = bought
+                    state.fast.ensure_closed()
+                    r = 'packet purchase not confirmed'   -- the target checks + keys below, from the start
+                end
+            end
+        end
+        if r == true and state.fast.session_open() then
+            local since = state.last_arrival_epoch and (os.time() - state.last_arrival_epoch) or nil
+            local sig = state.fast.menu_sig(skipper.id)
+            local known = saved_status.books_none_sig or ''
+            local age_days = (os.time() - (tonumber(saved_status.books_none_sig_epoch) or 0)) / 86400
+            state.fast.close(nil, 0x40000000)
+            state.capturing_text = false
+            if sig and known ~= '' and sig == known and age_days < (tonumber(config.books_packet_check_max_days) or 7) then
+                log('Books: the Skipper Moogle answered (' .. (since and (since .. 's after arrival') or 'Port loaded') ..
+                    ') - same menu as the last "nothing in stock", so nothing to buy (checked by packet).')
+                record_books_result('checked', '')
+                log('Books: ' .. books_status_text() .. '.')
+                if not state.running then return false end
+                enter_garden_from_port(zone)
+                return false
+            end
+            debug_log('Books: menu ' .. tostring(sig) .. ' not the known "nothing in stock" one (' .. (known ~= '' and known or 'none yet') .. ') - asking with the keys.')
+            log('Books: the Skipper Moogle answered - Port is loaded' .. (since and (' (' .. since .. 's after arrival)') or '') .. ' - checking the book menu with the keys.')
+            coroutine.sleep(0.5)
+        elseif r == true then
+            talked = true
+            local since = state.last_arrival_epoch and (os.time() - state.last_arrival_epoch) or nil
+            log('Books: the Skipper Moogle answered - Port is loaded' .. (since and (' (' .. since .. 's after arrival)') or '') .. '.')
+        else
+            state.capturing_text = false
+            debug_log('Books: no packet answer from the Skipper Moogle (' .. tostring(r) .. ') - the target checks decide.')
+        end
+    end
+    if talked then
+        -- already talking to him
+    elseif not wait_for_port_skipper(skipper) then
         if not state.running then return false end
         error_log('Books: could not find/hold a target on the Skipper Moogle in ' .. zone_name(zone) .. ' within ' .. config.port_arrival_max_seconds .. 's - heading back to the Mog Garden.')
         if state.running then enter_garden_from_port(zone) end
         return false
     end
-    if not position_at_node(skipper_key, skipper.id, skipper.name, 'Skipper Moogle') then
+    if not talked and not position_at_node(skipper_key, skipper.id, skipper.name, 'Skipper Moogle') then
         error_log('Books: could not reach/target the Skipper Moogle - heading back to the Mog Garden.')
         if state.running then enter_garden_from_port(zone) end
         return false
     end
 
     log('Books: asking the Skipper Moogle what\'s in stock...')
-    state.captured_lines = {}
+    if not talked then
+        state.captured_lines = {}
+    end
     state.capturing_text = true
 
     local stock_phrases = {available = config.books_available_phrase, none = config.books_none_phrase}
@@ -234,7 +373,11 @@ local function buy_books(force)
         -- "Target out of range." = walk closer and press Enter again.
         local got = gh.range_retry(skipper.id, skipper.name, function()
             local greet_mark = #state.captured_lines
-            press_key('enter', 0.3)
+            if talked and attempt == 1 then
+                greet_mark = 0          -- his greeting is already on its way
+            else
+                press_key('enter', 0.3)
+            end
             local phrases = {greet = config.skipper_greeting_phrase}
             for i, p in ipairs(config.out_of_range_phrases) do phrases['out_of_range' .. i] = p end
             local answer = wait_for_any_phrase_since(phrases, greet_mark, config.books_greeting_wait_seconds or config.books_reply_wait_seconds)
@@ -253,7 +396,8 @@ local function buy_books(force)
         end
     end
 
-    local purchased = {}
+    local purchased = state.books_packet_bought or {}   -- v2.46.0: bought by packet before the keys took over
+    state.books_packet_bought = nil
     local broke = false
     local failed = false
     local loops = 0
@@ -309,6 +453,21 @@ local function buy_books(force)
     clear_cursor_state()
     windower.send_command('target clear')
 
+    -- v2.42.0: remember the menu that meant "nothing in stock" (packet check
+    -- next time); anything bought / unknown forgets it.
+    if not failed and not broke and #purchased == 0 and outcome == 'none' and state.fast and state.fast.menu_sig then
+        local sig = state.fast.menu_sig(skipper.id)
+        if sig then
+            saved_status.books_none_sig = sig
+            saved_status.books_none_sig_epoch = os.time()
+        end
+    else
+        saved_status.books_none_sig = ''
+    end
+
+    -- v2.46.0: a finished key check (the packet check trusts its bits for
+    -- books_packet_check_max_days after it)
+    if not failed and not broke then saved_status.books_key_check_epoch = os.time() end
     if failed then
         saved_status.books_unknown = true
         persist_status()
