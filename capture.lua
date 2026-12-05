@@ -12,6 +12,13 @@
 --   each step took (one chat line at the end) and appends it to
 --   data/timing.log - the baseline to compare fast mode against.
 --
+-- v1.3.0 (GH v2.49.0, Mark: overnight runs got slower and slower -
+--   capture had been left on since 11/30, 444 MB): capture turns itself
+--   off capture_max_hours (config, 4) after //gh capture on, also after a
+--   reload / game restart; inventory packets (0x01D/0x01E/0x01F/0x020 -
+--   hundreds at every login, each parsed and written) are only logged
+--   with //gh capture on inv; a log over 50 MB is moved to
+--   event_packets.old.log when capture is turned on.
 -- Loaded by GardenHelper.lua (state.cap); returns the API below.
 -- =====================================================================
 return function(gh)
@@ -19,7 +26,7 @@ return function(gh)
 local config, state = gh.config, gh.state
 local log, error_log = gh.log, gh.error_log
 
-local M = {version = '1.2.0'}
+local M = {version = '1.3.0'}
 local DATA_DIR = windower.addon_path .. 'data/'
 local LOG_FILE = DATA_DIR .. 'event_packets.log'
 local FLAG_FILE = DATA_DIR .. 'capture.lua'
@@ -45,8 +52,14 @@ local IN = {
     [0x04B] = 'delivery box',   -- v1.2.0 (mail timing)
 }
 local SHORT = {[0x01F] = true, [0x020] = true, [0x01E] = true}
+-- v1.3.0: only logged with //gh capture on inv
+local INVENTORY = {[0x01F] = true, [0x020] = true, [0x01E] = true, [0x01D] = true}
+local OLD_LOG_FILE = DATA_DIR .. 'event_packets.old.log'
+local ROTATE_BYTES = 50 * 1048576
 
 M.on = false
+M.inv = false      -- v1.3.0
+M.since = nil      -- v1.3.0: os.time() capture was turned on
 local clock0 = os.clock()
 
 local function stamp()
@@ -84,14 +97,24 @@ end
 local function save_flag()
     if windower.dir_exists and not windower.dir_exists(DATA_DIR) and windower.create_dir then pcall(windower.create_dir, DATA_DIR) end
     local f = io.open(FLAG_FILE, 'w')
-    if f then f:write('return {on = ' .. tostring(M.on) .. '}\n') f:close() end
+    if f then
+        f:write('return {on = ' .. tostring(M.on) .. ', inv = ' .. tostring(M.inv) .. ', since = ' .. tostring(M.since or 'nil') .. '}\n')
+        f:close()
+    end
 end
 
 local function load_flag()
     local chunk = loadfile(FLAG_FILE)
     if not chunk then return false end
     local ok, t = pcall(chunk)
-    return ok and type(t) == 'table' and t.on == true
+    if not (ok and type(t) == 'table' and t.on == true) then return false end
+    M.inv = t.inv == true
+    M.since = tonumber(t.since)   -- nil = turned on before v1.3.0 (counts as expired)
+    return true
+end
+
+local function max_hours()
+    return tonumber(config.capture_max_hours) or 4
 end
 
 -- One packet line (+ raw hex) in the log.
@@ -132,11 +155,11 @@ local function write_packet(dir, id, data, injected, blocked)
 end
 
 windower.register_event('outgoing chunk', function(id, data, modified, injected, blocked)
-    if M.on and OUT[id] then pcall(write_packet, 'outgoing', id, data, injected, blocked) end
+    if M.on and OUT[id] and (M.inv or not INVENTORY[id]) then pcall(write_packet, 'outgoing', id, data, injected, blocked) end
 end)
 
 windower.register_event('incoming chunk', function(id, data, modified, injected, blocked)
-    if M.on and IN[id] then pcall(write_packet, 'incoming', id, data, injected, blocked) end
+    if M.on and IN[id] and (M.inv or not INVENTORY[id]) then pcall(write_packet, 'incoming', id, data, injected, blocked) end
 end)
 
 -- Chat lines (color codes stripped). GardenHelper's own lines come in
@@ -160,15 +183,44 @@ function M.note(kind, text)
     pcall(write, stamp() .. '  ' .. kind .. ' ' .. clean(text))
 end
 
-function M.set(on)
-    if on and not M.on then
-        M.on = true
-        header('ON')
-    elseif not on and M.on then
+local function log_size()
+    local f = io.open(LOG_FILE, 'r')
+    if not f then return nil end
+    local size = f:seek('end')
+    f:close()
+    return size
+end
+
+-- on = true/false; inv = also log inventory packets (v1.3.0)
+function M.set(on, inv)
+    if on then
+        local size = log_size()
+        if not M.on and size and size > ROTATE_BYTES then
+            os.remove(OLD_LOG_FILE)
+            if os.rename(LOG_FILE, OLD_LOG_FILE) then
+                log(string.format('Capture: the old log (%.0f MB) was moved to data/event_packets.old.log.', size / 1048576))
+            end
+        end
+        M.inv = inv == true
+        M.since = os.time()
+        if not M.on then
+            M.on = true
+            header('ON' .. (M.inv and ' (with inventory packets)' or ''))
+        end
+    elseif M.on then
         header('OFF')
         M.on = false
+        M.since = nil
     end
     save_flag()
+end
+
+-- v1.3.0: off once it has been on capture_max_hours (0 = never).
+function M.check_expiry()
+    if not M.on or max_hours() <= 0 then return end
+    if M.since and os.time() - M.since < max_hours() * 3600 then return end
+    M.set(false)
+    log('Packet capture turned itself off (on longer than capture_max_hours = ' .. max_hours() .. 'h) - //gh capture on to start it again.')
 end
 
 function M.mark(text)
@@ -181,10 +233,10 @@ function M.mark(text)
 end
 
 function M.status()
-    local size
-    local f = io.open(LOG_FILE, 'r')
-    if f then size = f:seek('end') f:close() end
-    log('Packet capture is ' .. (M.on and 'ON' or 'OFF') .. ' - data/event_packets.log' ..
+    local size = log_size()
+    log('Packet capture is ' .. (M.on and ('ON' .. (M.inv and ' (with inventory packets)' or '') ..
+        (M.since and max_hours() > 0 and string.format(', off in %.1fh', math.max(0, M.since + max_hours() * 3600 - os.time()) / 3600) or '')) or 'OFF') ..
+        ' - data/event_packets.log' ..
         (size and string.format(' (%.1f MB)', size / 1048576) or ' (not created yet)') ..
         '. //gh capture on|off, //gh capture mark <note>.')
 end
@@ -246,14 +298,30 @@ function M.run_end(result)
     run = nil
 end
 
--- On after a reload / character change if it was on before.
+-- On after a reload / character change if it was on before (and not
+-- past capture_max_hours - v1.3.0).
 M.on = load_flag()
 if M.on then
-    coroutine.schedule(function() header('ON (reloaded)') end, 1)
+    coroutine.schedule(function()
+        M.check_expiry()
+        if M.on then header('ON (reloaded)') end
+    end, 1)
 end
 windower.register_event('login', function()
-    if M.on then coroutine.schedule(function() header('ON (login)') end, 5) end
+    if M.on then
+        coroutine.schedule(function()
+            M.check_expiry()
+            if M.on then header('ON (login)') end
+        end, 5)
+    end
 end)
+-- v1.3.0: also checked every 10 minutes while on
+coroutine.schedule(function()
+    while true do
+        coroutine.sleep(600)
+        pcall(M.check_expiry)
+    end
+end, 600)
 
 state.cap_note = M.note
 return M

@@ -305,8 +305,8 @@ shows which file is in use.
   and no Green Thumb Moogle target check - `fast_arrival_skip_moogle_check`).
   `//gh fast <step> on|off` turns one step off (arrival, furrow, vein, grove, pond, net, flotsam, nodefert, sell,
   crystals, dinghy, books, gtmexit). The book trip leaves the garden through the Green Thumb Moogle.
-- `//gh capture on|off|status` - log every garden menu packet, chat line and key press to
-  `data/event_packets.log` (research for a faster packet-based mode; stays on until `off`).
+- `//gh capture on [inv]|off|status` - (`inv` = also inventory packets; turns itself off after `capture_max_hours`, 4) log every garden menu packet, chat line and key press to
+  `data/event_packets.log` (research for a faster packet-based mode; stays on until `off`, or `capture_max_hours`).
   `//gh capture mark <note>` adds a note line. Every `//gh full` ends with a `Timing:` line (time per step),
   also kept in `data/timing.log`.
 - `//gh pos` - your X/Y and your target's, plus an `entities.lua` line.

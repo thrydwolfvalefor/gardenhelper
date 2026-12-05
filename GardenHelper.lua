@@ -1,6 +1,6 @@
 _addon.name = 'GardenHelper'
 _addon.author = 'Shadowhammer'
-_addon.version = '2.48.0'
+_addon.version = '2.50.0'
 _addon.language = 'english'
 _addon.commands = {'gardenhelper', 'gh'}
 
@@ -173,7 +173,11 @@ local config = {
     gc_step_kb = 1024,                     -- v2.21.0: GC is done in small steps; KB of work per step (smaller = smoother, takes longer)
     gc_step_wait_seconds = 0.05,           -- pause between GC steps (lets the game draw frames in between)
     gc_min_garbage_kb = 8192,              -- skip the end-of-full GC if less than this has built up since the last one
-    gc_max_seconds = 15,                   -- stop stepping after this long; Lua's normal background GC finishes the rest
+    gc_max_seconds = 15,
+    -- v2.49.0: //gh capture (capture.lua) turns itself off this many hours
+    -- after it was turned on (0 = never). It was left on for days once and
+    -- logged 444 MB, slowing every login.
+    capture_max_hours = 4,                   -- stop stepping after this long; Lua's normal background GC finishes the rest
     memory_check_game_total = true,        -- also read pol.exe's own memory (whole game incl. plugins) via Windows; false = addons only
     memory_check_game_wait_seconds = 10,   -- max wait for Windows' answer
     mail_debug = false,                    -- print every Delivery Box packet (v4.9.1: raw server replies + GH/GAME outgoing packets too)
@@ -5110,7 +5114,11 @@ local function wait_for_entities_settled(first_node_id, force)
             end
         end
     end
-    if state.last_arrival_epoch and not fast_loaded then
+    -- v2.50.0: not when this arrival is already confirmed loaded (zone-in
+    -- packets or the moogle check, e.g. by MuleLogger's //gh loaded just
+    -- before //gh duecheck) - that waited ~20s more after every login.
+    if state.last_arrival_epoch and not fast_loaded
+        and state.arrival_confirmed_for ~= state.last_arrival_epoch then
         local elapsed = os.time() - state.last_arrival_epoch
         local remaining = config.min_seconds_since_arrival - elapsed
         if remaining > 0 then
@@ -5673,7 +5681,7 @@ local function show_help()
         '  ephwithdraw <element> [stacks] - take full stacks of clusters (144 crystals = 12 clusters each) out of the Ephemeral Moogle (MuleLogger //ml eph). Ends with EphWithdrawResult',
         '  ephcapture on|off - log the Ephemeral Moogle\'s packets to data/ephemeral_packets.log (to check a withdrawal done by hand)',
         '  fast [on|off|status] / fast <step> on|off - fast mode: the garden\'s menus answered with packets instead of key presses (steps: arrival, furrow, vein, grove, pond, net, flotsam, nodefert, sell, crystals, dinghy; falls back to keys when anything looks off)',
-        '  capture on|off|status|mark <note> - log every garden menu packet, chat line and key press to data/event_packets.log (fast mode research; stays on through reloads / character changes until off). Every //gh full also logs step times (Timing: line, data/timing.log)',
+        '  capture on [inv]|off|status|mark <note> - log every garden menu packet, chat line and key press to data/event_packets.log (fast mode research; stays on through reloads / character changes until off or capture_max_hours (' .. tostring(config.capture_max_hours) .. 'h); inv = also inventory packets). Every //gh full also logs step times (Timing: line, data/timing.log)',
         '  books [force|done|reset] - daily Skipper Moogle book check (sails to the Port and back); books = false in characters.lua skips it',
         '  sell - sell ItemTable.lua action "sell" items (and "save" above min_save), then drop. Mog Garden: walks to the Green Thumb Moogle. Anywhere else: preps them and sells at the next NPC vendor shop you open (sell cancel = call it off)',
         '  loaded - garden-loaded check now (arrival wait, target the Green Thumb Moogle, hold 1s, Escape, re-target, hold 1s); ends with GardenLoadedResult',
@@ -6112,7 +6120,8 @@ local function garden_command(...)
         -- //gh capture on|off|status|mark <note> (v2.34.0, capture.lua):
         -- packets + chat + keys to data/event_packets.log for fast mode.
         if sub == 'on' or sub == 'off' then
-            state.cap.set(sub == 'on')
+            -- v2.49.0: //gh capture on inv = also inventory packets
+            state.cap.set(sub == 'on', args[3] and args[3]:lower() == 'inv')
         elseif sub == 'mark' or sub == 'note' then
             local note = {}
             for i = 3, #args do table.insert(note, tostring(args[i])) end
@@ -7087,4 +7096,26 @@ state.storage.record_later(3)   -- v2.26.0: already logged in when loaded
     "contract expired - not in the garden until it is extended" instead
     of "not unlocked yet?". Backup: backup/GardenHelper v2.47.0,
     employment v2.47.0, assistants v2.47.0 (2026-12-05).
+  v2.49.0 (2026-12-05) - Leaner packet capture (Mark: overnight runs log
+    in and out slower and slower). //gh capture had been on since 11/30
+    (fast mode research): data/event_packets.log reached 444 MB, and every
+    login's hundreds of inventory packets were each parsed, looked up and
+    written with an open/close per line. capture.lua v1.3.0: capture
+    turns itself off capture_max_hours (4) after //gh capture on, also
+    across reloads / game restarts (a capture turned on before v2.49.0
+    counts as expired at the next load); inventory packets (0x01D/0x01E/
+    0x01F/0x020) only with //gh capture on inv; a log over 50 MB moves to
+    data/event_packets.old.log when capture is turned on; //gh capture
+    status shows the time left. Pairs with MuleLogger v2.50.0 lean mode.
+    Backup: backup/GardenHelper v2.48.0, capture v2.48.0 (2026-12-05).
+  v2.50.0 (2026-12-05) - No second load wait after a confirmed arrival
+    (Mark: speed up the login -> garden -> GardenHelper hand-off). After
+    MuleLogger's //gh loaded had confirmed the garden (zone-in packets),
+    the next command (//gh duecheck, and others) still fell into the old
+    fixed floor - "Only 24s since the last login/zone change - waiting
+    21s more" - because the packet check is only redone for a new
+    arrival. 12/5: 103 of these waits, 2060s (~34 min) in one night.
+    The floor (min_seconds_since_arrival) now only applies while the
+    arrival is not yet confirmed. Backup: backup/GardenHelper v2.49.0
+    2026-12-05.lua.
 ]]

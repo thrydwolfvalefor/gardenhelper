@@ -4541,3 +4541,24 @@ time - GardenHelper's own changelog starts fresh below.
   assistants that are in the garden.
 - assistants.lua: "contract expired - not in the garden until it is extended" instead of "not unlocked yet?".
 - Backup: backup/GardenHelper v2.47.0, employment v2.47.0, assistants v2.47.0, CHANGELOG v2.47.0 (2026-12-05).
+
+## v2.49.0 (2026-12-05) - leaner packet capture
+
+- Mark: overnight runs log in and out slower and slower. `//gh capture` had been on since 11/30 (fast mode research):
+  data/event_packets.log reached 444 MB, and every login's hundreds of inventory packets were each parsed, looked up
+  and written with an open/close per line.
+- capture.lua v1.3.0: capture turns itself off `capture_max_hours` (4) after `//gh capture on` - also across reloads and
+  game restarts (a capture turned on before v2.49.0 counts as expired at the next load).
+- Inventory packets (0x01D/0x01E/0x01F/0x020) are only logged with `//gh capture on inv`.
+- A log over 50 MB is moved to data/event_packets.old.log when capture is turned on.
+- `//gh capture status` shows the time left. Pairs with MuleLogger v2.50.0 lean mode.
+- Backup: backup/GardenHelper v2.48.0, capture v2.48.0, CHANGELOG v2.48.0 (2026-12-05).
+
+## v2.50.0 (2026-12-05) - no second load wait after a confirmed arrival
+
+- Mark: speed up the login -> garden -> GardenHelper hand-off. After MuleLogger's `//gh loaded` had confirmed the
+  garden (zone-in packets), the next command (`//gh duecheck` and others) still fell into the old fixed floor -
+  "Only 24s since the last login/zone change - waiting 21s more".
+- 2026-12-05: 103 of these waits, 2060s (~34 minutes) in one night.
+- `min_seconds_since_arrival` now only applies while the arrival is not yet confirmed loaded.
+- Backup: backup/GardenHelper v2.49.0 2026-12-05.lua.
