@@ -188,10 +188,12 @@ change one by hand, use `reset` (or `done`).
     (`employment_trade_spare_items`).
   - **Contract days:** the game's daily "There are N days left on X's contract." line is saved
     whenever it shows. No line today = notices are off, so they are set to "Always notify me".
-  - **Extend (by hand):** contracts under 30 days are flagged (`//gh status`, MuleLogger
-    `A x`). `//gh emp extend [days=30]` opens the menus up to the weeks box for each assistant under
-    that many days; you type the weeks (9) + Enter and GardenHelper finishes the deal. The game
-    only accepts weeks you type yourself. `//ml extend` does it on every character that needs it.
+  - **Extend (by packet):** contracts under 30 days are flagged (`//gh status`, MuleLogger
+    `A x`) and every full run extends them itself (`employment_auto_extend`), lined up with the
+    longest contract on any character, at most `rehire_weeks` (9) per hire, after a gil check - no
+    menus, no typing. `//gh emp extend [days=30] [nohand]` does it now; if the moogle doesn't
+    answer, the menus open up to the weeks box and you type (not with `nohand`). `//ml extend`
+    does it on every character that needs it.
 - `//gh emp force` - also read every contract at the moogle. `//gh emp notify` - set the notices now.
 - `//gh emp status | reset` - saved contract data; forget it all (the next run checks everything).
 - Every recruit, hire, trade and expiry goes into `data/employment_history.log`.

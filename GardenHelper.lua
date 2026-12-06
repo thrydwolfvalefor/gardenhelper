@@ -1,6 +1,6 @@
 _addon.name = 'GardenHelper'
 _addon.author = 'Shadowhammer'
-_addon.version = '2.50.0'
+_addon.version = '2.51.0'
 _addon.language = 'english'
 _addon.commands = {'gardenhelper', 'gh'}
 
@@ -524,6 +524,8 @@ local config = {
     employment_menu_id = 1016,            -- the Green Thumb Moogle's event (Menu ID) - its data carries every contract's time
     employment_manual_wait_seconds = 300, -- //gh emp extend / //ml extend: how long to wait for you to type the weeks + Enter
     employment_alert_lead_seconds = 0.4,  -- v2.21.1: //gh emp extend / //ml extend: sound -> weeks box opens after this long (was 1s)
+    employment_extend_by_packet = true,   -- v2.51.0: extensions by packet (no menus, no typing); false = the old menus + you type
+    employment_auto_extend = true,        -- v2.51.0: every //gh full extends assistants under employment_extend_below_days by packet (lined up with the longest contract on any character; characters.lua rehire_weeks 0 = never)
     employment_max_weeks_per_hire = 9,    -- v2.23.0: most weeks the box takes at once (//gh emp extend target: more = another round)
     employment_event_idle_enter_seconds = 5, -- scenes: Enter after this long with no new line (menu top option / silent part)
     employment_event_end_seconds = 3,     -- scenes: over once no event for this long
@@ -5689,7 +5691,7 @@ local function show_help()
         '  duecheck - read-only: does anything need doing now? (for scripts/other addons)',
         '  status - one-line-per-module status;  pos - your X/Y and your target\'s, with an entities.lua line',
         '  assistants [force|status|list|done|reset|help] [kuyin|susuroon|yeestog] - put the garden assistants on the node/task characters.lua says (also: all of them at the start of every full run; the ones on that node for a single node/furrow command)',
-        '  emp / employment [force|notify|extend|status|reset|capture|unstick|help] - assistant contracts: recruit with the unlock item (Kuyin Dragoneye, Susuroon Rusted Coin, Yeestog Fat Burrow Worm), spare items = +7 days, contract notices on, contract days read + flagged under ' .. (config.employment_extend_below_days or 30) .. ' days (also at the start of every full run); extend [days=30] = menus up to the weeks box, you type the weeks + Enter, it finishes (//ml extend = every character); extend target <days> = you are told the weeks for each assistant so all end within 7 days of <days>',
+        '  emp / employment [force|notify|extend|status|reset|capture|unstick|help] - assistant contracts: recruit with the unlock item (Kuyin Dragoneye, Susuroon Rusted Coin, Yeestog Fat Burrow Worm), spare items = +7 days, contract notices on, contract days read + flagged under ' .. (config.employment_extend_below_days or 30) .. ' days (also at the start of every full run); extend [days=30] [nohand] = by packet, no typing (no answer = menus + you type, unless nohand; //ml extend = every character; every full does it too - employment_auto_extend); extend target <days> = the weeks for each assistant so all end within 7 days of <days>',
         '  roe [force|set|chat|list|status|help] - daily RoE objectives (characters.lua roe_objectives) + Unity chat line (unity_chat_message); also at the end of full',
         '=== Inventory (inv.lua) ===',
         '  inv - sell, drop, pop, send, rec, org;  drop / pop / send / rec / org - one step;  inv rebuild - re-sort ItemTable.lua after edits;  inv help - details',
@@ -7118,4 +7120,20 @@ state.storage.record_later(3)   -- v2.26.0: already logged in when loaded
     The floor (min_seconds_since_arrival) now only applies while the
     arrival is not yet confirmed. Backup: backup/GardenHelper v2.49.0
     2026-12-05.lua.
+  v2.51.0 (2026-12-05) - Assistant contracts extended by packet (Mark,
+    from his capture on Fishvf 11:10-11:12: 9 weeks each for Kuyin,
+    Susuroon, Yeestog). One talk to the Green Thumb Moogle per assistant,
+    menu held back: 27, then weeks * 256 + 28 + n (n 0 Kuyin, 1 Susuroon,
+    2 Yeestog), then 1, 11, 11 - no menus, no typing. The server's answer
+    carries the new contract time, which must have grown by the weeks
+    paid or it counts as not taken. //gh emp extend uses it (no answer =
+    the old menus + typing, unless nohand); every //gh full extends
+    assistants under employment_extend_below_days (30) by itself
+    (employment_auto_extend), lined up with the longest contract on any
+    character, at most rehire_weeks per hire (characters.lua, 0 = never),
+    after a gil check; //gh duecheck reports it so MuleLogger runs the
+    pass. New: employment_extend_by_packet, employment_auto_extend.
+    Every packet extension is logged to data/employment_packets.log and
+    data/employment_history.log. Pairs with MuleLogger v2.52.0. Backup:
+    backup/GardenHelper, employment v2.50.0 (2026-12-05).
 ]]

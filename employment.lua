@@ -27,9 +27,12 @@
 --      it (sells too); unknown ones get one talk. Assistants with
 --      fewer than employment_extend_below_days (30) days left are flagged
 --      (employ_extend_due, MuleLogger 'A x').
---   Extending is by hand: nothing GardenHelper can send reaches the weeks
---   box. //gh emp extend (and //ml extend on every character) opens the
---   menus up to the box, you type the weeks + Enter, it finishes.
+--   Extending (v2.51.0) is by packet - Mark's capture (Fishvf
+--   2026-12-05): no menus, no typing. //gh emp extend, //ml extend and
+--   //ml smart use it, and every //gh full extends assistants under
+--   employment_extend_below_days itself (employment_auto_extend). No
+--   answer = the old way (menus up to the weeks box, you type) unless
+--   nohand / automatic.
 --   v2.23.0: //gh emp extend target <days> (what //ml extend sends) works
 --   out the weeks for each assistant so its contract ends within 7 days
 --   of <days> (the longest contract on any character) and tells you the
@@ -758,6 +761,194 @@ local function extend_by_hand(e, pos, want, attempt)
     return true
 end
 
+-- ---- Extending by packet (v2.51.0) ----
+-- Mark's capture (Fishvf 2026-12-05 11:10-11:12, 9 weeks for Kuyin,
+-- Susuroon and Yeestog, data/employment_packets.log): one talk to the
+-- Green Thumb Moogle per assistant (menu 1016, here held back from the
+-- client - fast.lua), then
+--   27                         "Check on my assistants" (automated)
+--   weeks * 256 + 28 + n       the hire (automated; n: 0 Kuyin, 1
+--                              Susuroon, 2 Yeestog - 9 weeks = 2332/3/4).
+--                              Its 0x05C value 1 = the NEW contract in
+--                              seconds (Kuyin 14 -> 77 days).
+--   1, 11 (automated), 11 (not automated) - the talk ends.
+-- The September try (Cookvf 21:03) got no answer at all; fast mode has
+-- since answered this same moogle menu by packet every night.
+local CANCEL_OPTION = 0x40000000   -- "end this talk" (as //gh emp unstick)
+
+local function packet_extend_enabled()
+    return cfgv('employment_extend_by_packet', true) ~= false and state.fast ~= nil
+        and state.fast.talk ~= nil and state.fast.choose ~= nil
+end
+
+local function max_weeks()
+    return math.max(1, math.min(9, tonumber(cfgv('employment_max_weeks_per_hire', 9)) or 9))
+end
+
+-- true = extended (the server's new contract time checked); false = not
+-- (gil, refused - an error is logged); nil = no answer / could not talk
+-- (the caller may fall back to typing).
+local function extend_by_packet(e, weeks)
+    if not packet_extend_enabled() then return nil end
+    local fast = state.fast
+    local n = 0
+    for i, o in ipairs(EMPLOYEES) do if o == e then n = i - 1 end end
+    weeks = math.max(1, math.min(max_weeks(), math.floor(tonumber(weeks) or max_weeks())))
+    local price = weeks * WEEK_COST
+    local gil = (windower.ffxi.get_items() or {}).gil or 0
+    if price > gil then
+        fail('not enough gil to extend ' .. e.label .. ' ' .. weeks .. ' week(s) (' .. price .. ' gil, have ' .. gil .. ')')
+        history(e, 'NOT extended - not enough gil (need ' .. price .. ', have ' .. gil .. ')')
+        return false
+    end
+    if not wait_event_end(5) then leave() wait_event_end(5) end
+    windower.send_command('target clear')
+    coroutine.sleep(0.3)
+    if not gh.walk_to_moogle() then
+        if state.running then error_log('Employment: ' .. e.label .. ' - could not reach the Green Thumb Moogle.') end
+        return nil
+    end
+    local id = config.sell_junk_moogle_id
+    local before = days_left(e)
+    capture_session = true   -- every packet extension's packets go to data/employment_packets.log
+    local f = io.open(windower.addon_path .. 'data/employment_packets.log', 'a')
+    if f then f:write('==== packet extend ' .. stamp() .. ' (' .. tostring(gh.character_key() or '?') .. ') ' .. e.label .. ' ' .. weeks .. 'w ====\n') f:close() end
+    local s
+    for _ = 1, 2 do
+        s = fast.talk(id, 'Green Thumb Moogle (contract)', CANCEL_OPTION)
+        if s.kind ~= 'out_of_range' then break end
+        if gh.ensure_in_interact_range then gh.ensure_in_interact_range(id, 'Green Thumb Moogle', nil) end
+    end
+    local function bail(why)
+        if s and s.open then fast.close(s, CANCEL_OPTION) end
+        capture_session = false
+        error_log('Employment: ' .. e.label .. ' by packet - ' .. why)
+        return nil
+    end
+    if s.kind ~= 'menu' or s.menu ~= menu_id() then
+        return bail('the moogle answered ' .. tostring(s.kind) .. (s.menu and (' (menu ' .. s.menu .. ')') or '') .. ', not his menu ' .. menu_id())
+    end
+    local old_secs = tonumber(s.params and s.params[n + 1]) or 0
+    if not fast.choose(s, 27, true) then return bail('no answer to "Check on my assistants" (27)') end
+    local option = weeks * 256 + 28 + n
+    log(string.format('Employment: %s - extending %d week(s) by packet (%d gil)...', e.label, weeks, price))
+    local n0 = #s.updates
+    fast.choose(s, option, true)
+    if #s.updates <= n0 then return bail('no answer to the hire (option ' .. option .. ') - check //gh emp status before trying again') end
+    local new_secs = tonumber(s.updates[#s.updates][1]) or 0
+    -- Wrap up as the client does: 1, 11 (automated), 11 (ends the talk).
+    local closed = fast.choose(s, 1, true) and fast.choose(s, 11, true) and fast.choose(s, 11, false)
+    if not closed and s.open then fast.close(s, 11) end
+    fast.close(s)   -- releases the client if it still thinks it is in a talk
+    capture_session = false
+    if new_secs < old_secs + weeks * 7 * 86400 - 3600 then
+        fail(string.format('%s: the moogle did not take the %d-week extension (contract %.1f -> %.1f days)', e.label, weeks, old_secs / 86400, new_secs / 86400))
+        history(e, 'packet extension NOT taken: ' .. weeks .. ' week(s), contract ' .. math.floor(old_secs / 86400) .. ' -> ' .. math.floor(new_secs / 86400) .. ' days')
+        return false
+    end
+    local total = math.floor(new_secs / 86400)
+    record_days(e, total, 'extended')
+    coroutine.sleep(0.5)
+    local gil_after = (windower.ffxi.get_items() or {}).gil or gil
+    history(e, 'extended by packet ' .. weeks .. ' week(s): ' .. tostring(before or '?') .. ' -> ' .. total ..
+        ' days (until ' .. sget(e, 'expires', '?') .. '), ' .. price .. ' gil' ..
+        (gil_after < gil and (' (gil ' .. gil .. ' -> ' .. gil_after .. ')') or ''))
+    log('Employment: ' .. e.label .. ' - contract now ' .. total .. ' days (until ' .. sget(e, 'expires', '?') .. '), ' .. price .. ' gil.')
+    gh.persist_status()
+    coroutine.sleep(1)
+    return true
+end
+
+-- One extension: by packet; no answer = the menus + typing (unless nohand).
+-- weeks nil = employment_max_weeks_per_hire (9) by packet / you choose by hand.
+local function extend_one(e, present, weeks, nohand)
+    if packet_extend_enabled() then
+        local r = extend_by_packet(e, weeks or max_weeks())
+        if r ~= nil then return r end
+        if nohand or not state.running then
+            if state.running then fail(e.label .. ': packet extension got no answer - not extended (//gh emp extend to try again)') end
+            return false
+        end
+        log('Employment: ' .. e.label .. ' - falling back to the menus (you type the weeks)...')
+    elseif nohand then
+        fail(e.label .. ': employment_extend_by_packet is off - not extended (//gh emp extend by hand)')
+        return false
+    end
+    return extend_by_hand(e, list_pos(e, present), weeks)
+end
+
+-- Longest contract (days left today) on ANY character in data/settings.xml
+-- (this character's live data included) - the line-up target.
+local function longest_contract_anywhere()
+    local longest
+    local now = day_num(today())
+    local f = io.open(windower.addon_path .. 'data/settings.xml', 'r')
+    local text = f and f:read('*a') or ''
+    if f then f:close() end
+    local body = text:match('<settings>(.*)</settings>') or ''
+    for name, sec in body:gmatch('<([%w_]+)>(.-)</%1>') do
+        if name ~= 'global' then
+            for _, e in ipairs(EMPLOYEES) do
+                local k = 'employ_' .. e.key .. '_'
+                if sec:match('<' .. k .. 'recruited>y<') then
+                    local d = tonumber(sec:match('<' .. k .. 'days>(%-?%d+)<') or '')
+                    local seen = day_num(sec:match('<' .. k .. 'days_date>([%d%-]+)<') or '')
+                    if d and d >= 0 and seen and now then
+                        d = math.max(0, d - math.max(0, now - seen))
+                        if not longest or d > longest then longest = d end
+                    end
+                end
+            end
+        end
+    end
+    for _, e in ipairs(EMPLOYEES) do
+        local d = days_left(e)
+        if d and (not longest or d > longest) then longest = d end
+    end
+    return longest
+end
+
+-- Assistants under the threshold that automatic extension would pay for
+-- (rehire_weeks 0 in characters.lua = never).
+local function auto_extend_list(present)
+    local list = {}
+    if cfgv('employment_auto_extend', true) == false or not packet_extend_enabled() then return list end
+    for _, e in ipairs(EMPLOYEES) do
+        local d = present[e.key] and days_left(e)
+        if d and d < threshold() and rehire_weeks(e) > 0 then table.insert(list, e) end
+    end
+    return list
+end
+
+-- //gh full (employment_auto_extend): every assistant under the threshold
+-- is extended by packet, lined up with the longest contract on any
+-- character (within 7 days of it, never past; the longest itself under
+-- the threshold = it + 9 weeks), at most rehire_weeks per hire, 3 hires
+-- per assistant. Never falls back to typing.
+local function auto_extend(present)
+    local list = auto_extend_list(present)
+    if #list == 0 then return end
+    local longest = longest_contract_anywhere() or 0
+    local target = longest
+    if longest < threshold() then target = longest + 63 end
+    for _, e in ipairs(list) do
+        if not state.running then break end
+        local d = days_left(e) or 0
+        local cap = math.min(max_weeks(), rehire_weeks(e))
+        log('Employment: ' .. e.label .. ' - ' .. d .. ' days left (under ' .. threshold() .. '), extending to line up with ' .. target .. ' days...')
+        local rounds = 0
+        while state.running and rounds < 3 do
+            rounds = rounds + 1
+            local need = math.max(1, math.floor((target - d) / 7))
+            if not extend_one(e, present, math.min(need, cap), true) then break end
+            local was = d
+            d = days_left(e) or was
+            if d >= threshold() and math.floor((target - d) / 7) <= 0 then break end
+            if d <= was then break end
+        end
+    end
+end
+
 -- employ_extend_due: "Kuyin 5d, Susuroon 7d" - recruited assistants with
 -- fewer than employment_extend_below_days (30) days left ('x' in MuleLogger).
 local function update_extend_due(present)
@@ -991,6 +1182,12 @@ function M.run(force)
     if state.running and (unknown or force) then read_contracts() end
     update_extend_due(present)
     local due = gget('extend_due', '')
+    -- v2.51.0: extend them right here, by packet (employment_auto_extend).
+    if due ~= '' and state.running and #auto_extend_list(present) > 0 then
+        auto_extend(present)
+        update_extend_due(present)
+        due = gget('extend_due', '')
+    end
     if due ~= '' then
         log('Employment: contract extension needed - ' .. due .. ' (//ml extend, or //gh emp extend here).')
     end
@@ -1037,6 +1234,9 @@ function M.due()
     for _, e in ipairs(EMPLOYEES) do
         if present[e.key] and days_left(e) == nil then return 'employment (' .. e.label .. ' contract days)' end
     end
+    -- v2.51.0: a contract //gh full would extend by packet.
+    local ext = auto_extend_list(present)
+    if #ext > 0 then return 'employment (extend ' .. ext[1].label .. ')' end
     return nil
 end
 
@@ -1175,11 +1375,13 @@ function M.command(args)
         -- v2.23.0: target <days> = line every assistant up within 7 days
         -- of that many contract days (//ml extend: the longest contract on
         -- any character); you are told the weeks to type for each one.
-        local min_days, auto, target = threshold(), false, nil
+        -- v2.51.0: by packet (no typing); nohand = never fall back to the menus.
+        local min_days, auto, target, nohand = threshold(), false, nil, false
         local i = 3
         while i <= #args do
             local a = args[i]:lower()
             if a == 'auto' then auto = true
+            elseif a == 'nohand' then nohand = true
             elseif a == 'target' and tonumber(args[i + 1] or '') then
                 target = math.floor(tonumber(args[i + 1]))
                 i = i + 1
@@ -1213,7 +1415,7 @@ function M.command(args)
                             while need > 0 and rounds < 3 and state.running do
                                 rounds = rounds + 1
                                 local was = d
-                                ok = extend_by_hand(e, list_pos(e, present), math.min(need, max_weeks))
+                                ok = extend_one(e, present, math.min(need, max_weeks), nohand)
                                 if not ok then break end
                                 extended = true
                                 d = days_left(e)
@@ -1228,7 +1430,7 @@ function M.command(args)
                     local d = days_left(e)
                     if d ~= nil and d >= min_days then
                         log('Employment: ' .. e.label .. ' - ' .. d .. ' days left (' .. min_days .. '+), no extension needed.')
-                    elseif extend_by_hand(e, list_pos(e, present)) then
+                    elseif extend_one(e, present, nil, nohand) then
                         table.insert(done, e.label)
                     else
                         table.insert(left, e.label)
@@ -1266,8 +1468,8 @@ function M.command(args)
     if sub == 'help' then
         log('//gh emp - recruit assistants whose unlock item you hold (Kuyin: Dragoneye, Susuroon: Rusted Coin, Yeestog: Fat Burrow Worm), trade spare items for +7 days, turn contract notices on, read every contract and flag the ones under ' .. threshold() .. ' days (extend them by hand: //gh emp extend). Also at the start of every //gh full.')
         log('//gh emp force - also read every contract at the moogle and set the notices')
-        log('//gh emp extend [days=30] - for each assistant under that many days: menus up to the weeks box, YOU type the weeks + Enter, the rest is done for you (//ml extend does it on every character)')
-        log('//gh emp extend target <days> - instead: each assistant gets the weeks that bring it within 7 days of <days> (you are told the number to type; a wrong number is backed out). //ml extend uses the longest contract on any character')
+        log('//gh emp extend [days=30] [nohand] - every assistant under that many days gets ' .. max_weeks() .. ' weeks, by packet (no menus, no typing). No answer = menus up to the weeks box and you type (nohand = not). //ml extend does it on every character; every //gh full does it by itself (employment_auto_extend)')
+        log('//gh emp extend target <days> - instead: each assistant gets the weeks that bring it within 7 days of <days>. //ml extend uses the longest contract on any character')
         log('//gh emp notify - set contract notices to "Always notify me" now')
         log('//gh emp status - saved contract data;  reset - forget it all (the next //gh emp checks everything again)')
         log('History: data/employment_history.log')

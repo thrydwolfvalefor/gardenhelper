@@ -4562,3 +4562,18 @@ time - GardenHelper's own changelog starts fresh below.
 - 2026-12-05: 103 of these waits, 2060s (~34 minutes) in one night.
 - `min_seconds_since_arrival` now only applies while the arrival is not yet confirmed loaded.
 - Backup: backup/GardenHelper v2.49.0 2026-12-05.lua.
+
+## v2.51.0 (2026-12-05) - assistant contracts extended by packet
+
+- Mark's capture (Fishvf 11:10-11:12, 9 weeks each for Kuyin, Susuroon, Yeestog): one talk to the Green Thumb Moogle per
+  assistant, menu held back from the client, then 27, `weeks * 256 + 28 + n` (n: 0 Kuyin, 1 Susuroon, 2 Yeestog),
+  then 1, 11, 11. No menus, no typing.
+- The server's answer carries the new contract time; it must have grown by the weeks paid, or the extension counts as
+  not taken (error + history line).
+- `//gh emp extend` uses it. No answer = the old menus + typing, unless `nohand`.
+- Every `//gh full` extends assistants under `employment_extend_below_days` (30) by itself (`employment_auto_extend`),
+  lined up with the longest contract on any character, at most `rehire_weeks` per hire (characters.lua, 0 = never),
+  after a gil check. `//gh duecheck` reports it, so MuleLogger runs the pass.
+- New config: `employment_extend_by_packet`, `employment_auto_extend`.
+- Every packet extension goes to data/employment_packets.log and data/employment_history.log.
+- Pairs with MuleLogger v2.52.0. Backup: backup/GardenHelper, employment v2.50.0 (2026-12-05).
