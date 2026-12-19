@@ -1,6 +1,6 @@
 _addon.name = 'GardenHelper'
 _addon.author = 'Shadowhammer'
-_addon.version = '2.51.0'
+_addon.version = '2.54.0'
 _addon.language = 'english'
 _addon.commands = {'gardenhelper', 'gh'}
 
@@ -403,6 +403,8 @@ local config = {
     fast_dinghy_talk_distance = 5,        -- v2.47.0: Port Dinghy within this many yalms = talked to by packet, no targeting
     port_dinghy_target_attempts = 3,      -- v2.47.0: walk + target tries on the Port Dinghy before giving up...
     port_dinghy_retry_seconds = 2,        -- ...this far apart
+    employment_capture_extends = false,   -- v2.53.0: true = log every packet contract extension to data/employment_packets.log (+ [capture] chat lines)
+    employment_rejoin_trip = true,        -- v2.52.0: re-hired an assistant whose contract had run out and no book trip due = sail out and back so it rejoins the garden this run
     books_packet_buy = true,              -- v2.46.0: read the Skipper Moogle's book bits; nothing to buy / buy by packet (the keys check every books_packet_check_max_days)
     login_frame_rate_delay_seconds = 8,   -- after login, before setting it
     -- v2.36.0 (Mark): when the zone-in packets show the garden is loaded and
@@ -4225,12 +4227,26 @@ state.full_pass_inner = function(force)
         end
     end
 
+    -- v2.52.0 (Mark, Smithvf 12/7): contracts first, before the book trip -
+    -- an assistant re-hired after its contract ran out only comes back into
+    -- the garden on the next zone-in, and the trip is that zone-in.
+    state.emp_rejoin = nil
+    state.cap.step_begin('employment')
+    ASSIST.emp.run(false)
+    state.cap.step_end('employment')
+    if not state.running then return end
+    local rejoin_trip = false
+    if state.emp_rejoin and not BOOKS.due() and config.employment_rejoin_trip ~= false then
+        log('Employment: ' .. state.emp_rejoin .. ' re-hired - assistants come back into the garden on the next zone-in, so sailing out and back now (books checked on the way)...')
+        rejoin_trip = true
+    end
+
     -- Books first: the trip sails to the Port zone and back, so it is done
     -- before harvesting (nothing picked up yet to carry around).
-    if BOOKS.due() then
-        state.cap.step('books', BOOKS.buy, false)
+    if BOOKS.due() or rejoin_trip then
+        state.cap.step('books', BOOKS.buy, rejoin_trip)
         if not state.running then return end
-        if not BOOKS.done_today() then
+        if not rejoin_trip and not BOOKS.done_today() then
             BOOKS.note_failed()
         end
         local info = windower.ffxi.get_info()
@@ -4246,8 +4262,16 @@ state.full_pass_inner = function(force)
     -- Assistant contracts first (recruiting puts a new assistant in the
     -- garden for the check below); most runs only look at the data.
     state.cap.step_begin('assistants')
-    ASSIST.emp.run(false)
-    if not state.running then return end
+    if state.emp_rejoin then
+        local still = {}
+        for name in state.emp_rejoin:gmatch('[^,%s]+') do
+            if not ASSIST.present(name:lower()) then table.insert(still, name) end
+        end
+        if #still > 0 then
+            log('Employment: ' .. table.concat(still, ', ') .. ' not back in the garden yet - set up on the next run after a zone-in.')
+        end
+        state.emp_rejoin = nil
+    end
     ASSIST.check_all()
     if not state.running then return end
     state.cap.step_end('assistants')
@@ -5493,6 +5517,9 @@ local GH = {
     current_zone = current_zone, zone_name = zone_name, in_mog_garden = in_mog_garden,
     wait_for_zone_change = wait_for_zone_change, enter_garden_from_port = enter_garden_from_port,
     sell = sell_junk_to_moogle,
+    -- v2.54.0 (greeter.lua): the X/Y walk and the inventory commands (//gh mailitem)
+    walk_to_xy = function(x, y, label, opts) return walk_to_xy(x, y, label, opts) end,
+    inv_command = function(args) return INV.command(args) end,
     walk_to_moogle = walk_to_moogle_with_waypoint_fallback,
     -- "Target out of range." for the modules (employment, assistants,
     -- crystals, books): range_retry(id, name, try) runs try() - the
@@ -5577,6 +5604,8 @@ state.cap = load_module('capture.lua')
 load_module('fast.lua')
 -- v2.32.0: //gh update (Update.lua) hangs off GH for the same reason.
 GH.update = load_module('Update.lua')
+-- v2.54.0: //gh buy shank1 (greeter.lua) - on state for the same reason.
+state.greeter = load_module('greeter.lua')
 
 -- Commands that never touch a garden entity: no arrival wait, no "must
 -- be in the Mog Garden" check. Same for these first arguments.
@@ -5589,13 +5618,14 @@ local ARRIVAL_WAIT_EXEMPT_COMMANDS = {
     update = true,                        -- v2.32.0 (Update.lua)
     capture = true,                       -- v2.34.0 (capture.lua)
     fast = true,                          -- v2.35.0 (fast.lua)
+    buy = true,                           -- v2.54.0 (greeter.lua)
 }
 -- v2.22.0 (Mark): these work outside the garden too, so they never walk
 -- you in - but used IN the Mog Garden they wait for it to load (the
 -- Green Thumb Moogle check) like every other garden command.
 ARRIVAL_WAIT_EXEMPT_COMMANDS.garden_check_if_there = {  -- (a field, not a local: main chunk is at the 200-local limit)
     books = true, inv = true, inventory = true, pop = true, send = true, rec = true, receive = true,
-    org = true, organize = true, drop = true, roe = true,
+    org = true, organize = true, drop = true, roe = true, buy = true,
 }
 local DATA_ONLY_SUBCOMMANDS = {done = true, reset = true, recheck = true, status = true, config = true, list = true, help = true, capture = true, unstick = true}
 
@@ -5685,6 +5715,7 @@ local function show_help()
         '  fast [on|off|status] / fast <step> on|off - fast mode: the garden\'s menus answered with packets instead of key presses (steps: arrival, furrow, vein, grove, pond, net, flotsam, nodefert, sell, crystals, dinghy; falls back to keys when anything looks off)',
         '  capture on [inv]|off|status|mark <note> - log every garden menu packet, chat line and key press to data/event_packets.log (fast mode research; stays on through reloads / character changes until off or capture_max_hours (' .. tostring(config.capture_max_hours) .. 'h); inv = also inventory packets). Every //gh full also logs step times (Timing: line, data/timing.log)',
         '  books [force|done|reset] - daily Skipper Moogle book check (sails to the Port and back); books = false in characters.lua skips it',
+        '  buy shank1 | list - Greeter Moogle of the city you came from: buy the Savory Shank (login points), back to the garden, mail it to Shadowhammer (buy one by hand once first)',
         '  sell - sell ItemTable.lua action "sell" items (and "save" above min_save), then drop. Mog Garden: walks to the Green Thumb Moogle. Anywhere else: preps them and sells at the next NPC vendor shop you open (sell cancel = call it off)',
         '  loaded - garden-loaded check now (arrival wait, target the Green Thumb Moogle, hold 1s, Escape, re-target, hold 1s); ends with GardenLoadedResult',
         '  enter - into the Mog Garden from a Port zone (Mog Dinghy) or the Mog House (needs config.mog_house_exit_keys)',
@@ -6151,6 +6182,22 @@ local function garden_command(...)
         sync_module_status_flags()
         state.running = false
         log('Books pass complete.')
+
+    elseif command == 'buy' then
+        -- //gh buy shank1 | list | help (v2.54.0, greeter.lua): Greeter
+        -- Moogle prize -> back to the garden -> mailed. Ends with
+        -- "BuyResult: DONE / FAILED / BUSY ..." (MuleLogger //ml buy shank1).
+        if sub == nil or sub == 'help' or sub == 'list' then
+            state.greeter.command(args)
+            return
+        end
+        if state.running then
+            log('BuyResult: BUSY ' .. tostring(sub))
+            return
+        end
+        state.running = true
+        state.greeter.command(args)
+        state.running = false
 
     elseif command == 'loaded' then
         -- //gh loaded (v2.18.0): the normal arrival wait, then the Green
@@ -7136,4 +7183,40 @@ state.storage.record_later(3)   -- v2.26.0: already logged in when loaded
     Every packet extension is logged to data/employment_packets.log and
     data/employment_history.log. Pairs with MuleLogger v2.52.0. Backup:
     backup/GardenHelper, employment v2.50.0 (2026-12-05).
+  v2.52.0 (2026-12-07) - Re-hired assistants rejoin in the same run
+    (Mark: Smithvf's assistants missing after the packet re-hire; they
+    appeared after zoning out and in). An assistant whose contract had run
+    out only comes back into the garden on the next zone-in. //gh full now
+    runs the contract step BEFORE the book trip (the trip is that zone-in);
+    when no book trip is due and an assistant was re-hired, it sails out
+    through the Green Thumb Moogle and back anyway (books checked by packet
+    on the way; employment_rejoin_trip = false turns it off). The
+    assistant check then finds them and sets their node / task. New line
+    "contract renewed (N days) - back in the garden after the next
+    zone-in" instead of "not unlocked yet?". Timing shows "employment" on
+    its own. Backup: backup/GardenHelper, employment, assistants,
+    CHANGELOG, README v2.51.0 (2026-12-07).
+  v2.53.0 (2026-12-07) - No more [capture] lines during contract
+    extensions (Mark: still capturing after //gh capture off and //gh emp
+    capture off). v2.51.0 logged every packet extension to
+    data/employment_packets.log and echoed each choice in chat as
+    "[capture] ..." whatever the capture switches said. Now only with
+    employment_capture_extends = true (default false). The order asked
+    for - extend assistants > books in the Port > back to the garden -
+    is v2.52.0's (Goldvf 12/7: extended 11:28-11:29, books 11:29, back
+    11:29:50, Kuyin / Susuroon / Yeestog all back on their nodes).
+    Backup: backup/GardenHelper, employment, CHANGELOG v2.52.0 (2026-12-07).
+  v2.54.0 (2026-12-18) - //gh buy shank1 (Mark: "navigate to the greeter
+    moogle for the nation they are in, buy the Savory Shank, return to the
+    Mog Garden, and then mail the Savory Shank to Shadowhammer"). New
+    module greeter.lua: out by "Whence I came." (the Port the character
+    came from), to the Greeter Moogle (Port San d'Oria, Port Bastok; from
+    Port Windurst AutoAttack's aa nav warps to Windurst Walls and back),
+    buy by packet, the Port's Mog Dinghy back, //gh mailitem to
+    Shadowhammer. A character already holding the Rare shank only mails
+    it. The menu answers come from one hand purchase with GardenHelper
+    loaded (data/greeter.lua, every character on the PC, tied to the
+    login campaign it was learned in). Ends with "BuyResult: DONE /
+    FAILED / BUSY". //gh buy list. Config: greeter_buys, greeter_via.
+    Backup: backup/GardenHelper, CHANGELOG, README v2.53.0 (2026-12-18).
 ]]

@@ -157,6 +157,12 @@ modules = {
   Status shows **Ephemeral Moogle Missing** if you don't have him.
 - `//gh books [force|done|reset]` - sail to the Port, check/buy books from the Skipper Moogle,
   sail back.
+- `//gh buy shank1` (v2.54.0) - out by "Whence I came." to the Greeter Moogle of the city you came from
+  (Port San d'Oria, Port Bastok; from Port Windurst AutoAttack's `aa nav` warps to Windurst Walls and back),
+  buy the Savory Shank (1000 login points) by packet, back to the Mog Garden, mail it to Shadowhammer.
+  Buy one by hand once first with GardenHelper loaded - it learns the menu answers (`data/greeter.lua`,
+  shared by every character on the PC, tied to the login campaign). `//gh buy list` shows what is learned.
+  Ends with `BuyResult: DONE / FAILED / BUSY`. Config: `greeter_buys`, `greeter_via` (walk waypoints per zone).
 
 A node is only marked done after the game's completion or "already done" message; otherwise
 it stays UNKNOWN and is retried. A full inventory mid-harvest triggers a sell, then that node
@@ -194,6 +200,10 @@ change one by hand, use `reset` (or `done`).
     menus, no typing. `//gh emp extend [days=30] [nohand]` does it now; if the moogle doesn't
     answer, the menus open up to the weeks box and you type (not with `nohand`). `//ml extend`
     does it on every character that needs it.
+  - **Re-hired after running out:** an assistant whose contract had ended leaves the garden and
+    only comes back on the next zone-in. The full run does contracts before the book trip, and if
+    no trip is due it sails out and back anyway (`employment_rejoin_trip`), so the re-hired
+    assistant is back and set up in the same run.
 - `//gh emp force` - also read every contract at the moogle. `//gh emp notify` - set the notices now.
 - `//gh emp status | reset` - saved contract data; forget it all (the next run checks everything).
 - Every recruit, hire, trade and expiry goes into `data/employment_history.log`.

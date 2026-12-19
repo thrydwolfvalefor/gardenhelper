@@ -810,9 +810,14 @@ local function extend_by_packet(e, weeks)
     end
     local id = config.sell_junk_moogle_id
     local before = days_left(e)
-    capture_session = true   -- every packet extension's packets go to data/employment_packets.log
-    local f = io.open(windower.addon_path .. 'data/employment_packets.log', 'a')
-    if f then f:write('==== packet extend ' .. stamp() .. ' (' .. tostring(gh.character_key() or '?') .. ') ' .. e.label .. ' ' .. weeks .. 'w ====\n') f:close() end
+    -- v2.53.0 (Mark: "still capturing even though I told it not to"): the
+    -- packets of a packet extension are only logged (and echoed as
+    -- "[capture]" lines) when employment_capture_extends = true.
+    capture_session = config.employment_capture_extends == true
+    if capture_session then
+        local f = io.open(windower.addon_path .. 'data/employment_packets.log', 'a')
+        if f then f:write('==== packet extend ' .. stamp() .. ' (' .. tostring(gh.character_key() or '?') .. ') ' .. e.label .. ' ' .. weeks .. 'w ====\n') f:close() end
+    end
     local s
     for _ = 1, 2 do
         s = fast.talk(id, 'Green Thumb Moogle (contract)', CANCEL_OPTION)
@@ -1191,6 +1196,16 @@ function M.run(force)
     if due ~= '' then
         log('Employment: contract extension needed - ' .. due .. ' (//ml extend, or //gh emp extend here).')
     end
+    -- v2.52.0 (Mark, Smithvf 12/7): an assistant whose contract had run out
+    -- is not back in the garden right after the new contract - it only
+    -- reappears on the next zone-in. state.emp_rejoin = their names, so
+    -- //gh full sails out and back before the assistant check.
+    local rejoin = {}
+    for _, e in ipairs(EMPLOYEES) do
+        local d = present[e.key] and days_left(e)
+        if d and d > 0 and not gh.assistant_present(e.key) then table.insert(rejoin, e.label) end
+    end
+    state.emp_rejoin = #rejoin > 0 and table.concat(rejoin, ', ') or nil
 
     if not state.running then
         gh.persist_status()

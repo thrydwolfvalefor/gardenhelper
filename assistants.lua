@@ -331,8 +331,12 @@ local function check_one(a, want_node, want_task, force)
     local saved_node, saved_task = sget(a, 'node'), sget(a, 'task')
     if not live then
         -- v2.48.0: recruited but gone = its contract ran out
-        if saved_status['employ_' .. a.key .. '_recruited'] == 'y' and tonumber(saved_status['employ_' .. a.key .. '_days'] or '') == 0 then
+        local cdays = tonumber(saved_status['employ_' .. a.key .. '_days'] or '')
+        if saved_status['employ_' .. a.key .. '_recruited'] == 'y' and cdays == 0 then
             log(a.label .. ': contract expired - not in the garden until it is extended (//ml extend, or //gh emp extend here); the other assistants carry on.')
+        elseif saved_status['employ_' .. a.key .. '_recruited'] == 'y' and cdays and cdays > 0 then
+            -- v2.52.0: re-hired after it ran out - comes back on the next zone-in
+            log(a.label .. ': contract renewed (' .. cdays .. ' days) - back in the garden after the next zone-in; set up then.')
         else
             log(a.label .. ': not in this Mog Garden (not unlocked yet?) - skipping; looked for again next time.')
         end

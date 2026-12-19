@@ -4577,3 +4577,36 @@ time - GardenHelper's own changelog starts fresh below.
 - New config: `employment_extend_by_packet`, `employment_auto_extend`.
 - Every packet extension goes to data/employment_packets.log and data/employment_history.log.
 - Pairs with MuleLogger v2.52.0. Backup: backup/GardenHelper, employment v2.50.0 (2026-12-05).
+
+## v2.52.0 (2026-12-07) - Re-hired assistants rejoin in the same run (Mark)
+
+- Smithvf / Woodvf 12/7: the packet re-hire worked (Kuyin and Susuroon 0 -> 76 days, Yeestog 5 -> 74, gil taken), but
+  the two whose contracts had run out were not back in the garden - an expired assistant only reappears on the
+  next zone-in (confirmed: zoning out and in brought them back).
+- `//gh full` now runs the contract step before the book trip, so the trip's return is that zone-in.
+- No book trip due and an assistant was re-hired = it sails out through the Green Thumb Moogle and back anyway (the
+  book check by packet on the way). `employment_rejoin_trip = false` turns that off.
+- The assistant check then finds them and sets their node / task from characters.lua.
+- "contract renewed (N days) - back in the garden after the next zone-in" replaces "not unlocked yet?" for them.
+- Timing lists "employment" as its own step.
+- Backup: backup/GardenHelper, employment, assistants, CHANGELOG, README v2.51.0 (2026-12-07).
+
+## v2.53.0 (2026-12-07) - Contract extensions stop capturing (Mark)
+
+- v2.51.0 logged every packet contract extension to `data/employment_packets.log` and echoed each menu choice in chat
+  as `[capture] ...`, whatever `//gh capture off` / `//gh emp capture off` said. Now only with
+  `employment_capture_extends = true` (default false).
+- Order of a full run that extends contracts (v2.52.0, confirmed on Goldvf 12/7): extend the assistants > book check
+  in the Port > back into the Mog Garden (the zone-in brings re-hired assistants back) > assistant check > harvest.
+- Backup: backup/GardenHelper, employment, CHANGELOG v2.52.0 (2026-12-07).
+
+## v2.54.0 (2026-12-18) - //gh buy shank1 (Mark)
+
+- New module `greeter.lua`: Mog Garden -> "Whence I came." (the Port the character came from) -> the Greeter Moogle
+  there (Port San d'Oria / Port Bastok; from Port Windurst, AutoAttack's `aa nav` to Windurst Walls and back) -> Savory
+  Shank by packet -> the Port's Mog Dinghy -> `//gh mailitem Savory Shank shadowhammer:1`.
+- The Greeter's prizes are a talk menu: one hand purchase with GardenHelper loaded teaches the answers
+  (`data/greeter.lua`, every character on the PC), tied to the login campaign named in the moogle's greeting.
+- A character already holding the (Rare) shank only mails it. Ends with `BuyResult: DONE / FAILED / BUSY`.
+- `//gh buy list`; config `greeter_buys`, `greeter_via`, `greeter_walk_seconds`, `greeter_nav_seconds`.
+- Pairs with MuleLogger v2.56.0 (`//ml buy shank1`). Backup: backup/GardenHelper, CHANGELOG, README v2.53.0 (2026-12-18).
