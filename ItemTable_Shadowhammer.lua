@@ -121,10 +121,19 @@ return {
         -- ---- Cloth ----
         [821]    = {name = "Rainbow Thread", type = "Cloth", action = "", mail_to = "", min_mail = 12, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
 
+        -- ---- Bone ----
+        [2874]   = {name = "Lambent Scale", type = "Bone", action = "", mail_to = "", min_mail = 1, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
+
         -- ---- Food ----
+        [5176]   = {name = "Bream Sushi", type = "Food", action = "", mail_to = "", min_mail = 12, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
         [4382]   = {name = "Frost Turnip", type = "Food", action = "", mail_to = "", min_mail = 12, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
         [5688]   = {name = "Graubg. Lettuce", type = "Food", action = "", mail_to = "", min_mail = 12, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
         [6615]   = {name = "Old Case +1", type = "Food", action = "", mail_to = "", min_mail = 99, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
+        [4172]   = {name = "Reraiser", type = "Food", action = "", mail_to = "", min_mail = 1, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
+        [5263]   = {name = "Terroanima", type = "Food", action = "", mail_to = "", min_mail = 1, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
+
+        -- ---- Medicine ----
+        [4124]   = {name = "Max-Potion", type = "Medicine", action = "", mail_to = "", min_mail = 1, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
 
         -- ---- Scroll ----
         [4923]   = {name = "Stonera II", type = "Scroll", action = "", mail_to = "", min_mail = 1, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
@@ -143,8 +152,10 @@ return {
         -- ---- (no type yet - fill these in) ----
         [9168]   = {name = "Kupon I-Amb", type = "", action = "", mail_to = "", min_mail = 99, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
         [956]    = {name = "Lilac", type = "", action = "", mail_to = "", min_mail = 12, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
+        [9930]   = {name = "Octahedrite", type = "", action = "", mail_to = "", min_mail = 99, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
         [619]    = {name = "Popoto", type = "", action = "", mail_to = "", min_mail = 12, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
         [9928]   = {name = "Ra'Kaz. Starstone", type = "", action = "", mail_to = "", min_mail = 99, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
+        [3342]   = {name = "Savory Shank", type = "", action = "", mail_to = "", min_mail = 1, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
         [2144]   = {name = "Workshop Anvil", type = "", action = "", mail_to = "", min_mail = 99, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
 
 
@@ -250,6 +261,9 @@ return {
 
         -- ---- Craft ----
         [6506]   = {name = "Pyre Crystal", type = "Craft", action = "save", mail_to = "", min_mail = 12, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
+
+        -- ---- _Vayne ----
+        [4401]   = {name = "Moat Carp", type = "_Vayne", action = "save", mail_to = "Vayne", min_mail = 12, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
 
         -- ---- Abyssea ----
         [2641]   = {name = "Amb. Pseudopod", type = "Abyssea", action = "save", mail_to = "", min_mail = 12, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
@@ -655,9 +669,6 @@ return {
         [4273]   = {name = "Kitron", type = "_Myth", action = "send", mail_to = "Mythrandiir", min_mail = 12, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = true},
         [4274]   = {name = "Persikos", type = "_Myth", action = "send", mail_to = "Mythrandiir", min_mail = 12, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
         [4402]   = {name = "Red Terrapin", type = "_Myth", action = "send", mail_to = "Mythrandiir", min_mail = 12, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
-
-        -- ---- _Vayne ----
-        [4401]   = {name = "Moat Carp", type = "_Vayne", action = "save", mail_to = "Vayne", min_mail = 12, min_save = 0, mail_cap = 0, store_bag = "", PullFromBags = false},
 
         -- ---- Beastmen ----
         [748]    = {name = "Gold Beastcoin", type = "Beastmen", action = "send", mail_to = "GoldVF", min_mail = 1, min_save = 0, mail_cap = 0, store_bag = "bag_order", PullFromBags = false},

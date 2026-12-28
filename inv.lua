@@ -45,7 +45,7 @@ local packets = require('packets')
 local config, state = gh.config, gh.state
 local log, error_log = gh.log, gh.error_log
 
-local M = {version = '4.21.0'}
+local M = {version = '4.22.0'}
 local STEPS = {'sell', 'drop', 'pop', 'send', 'rec', 'org'}
 -- characters.lua modules switch per step (automatic runs only). drop
 -- has no switch - it always runs.
@@ -390,7 +390,7 @@ local function apply_overrides(data, me)
             for f, v in pairs(out[id]) do m[f] = v end
         end
         for f, v in pairs(e) do m[f] = v end
-        if m.name == nil and res.items[id] then m.name = res.items[id].en end
+        if m.name == nil and ITEMS[id] then m.name = ITEMS[id].en end
         out[id] = m
     end
     data.items = out
@@ -884,7 +884,7 @@ end
 local function protected_item_ids()
     local ids = {}
     for _, name in ipairs(gh.protected_item_names()) do
-        local r = res.items:with('name', name)
+        local r = ITEMS:with('name', name)
         if r then ids[r.id] = true end
     end
     return ids
@@ -968,13 +968,13 @@ local function pull_into_inventory(id, need, last_bag, unusable, label)
                     local it = items[i]
                     if it and it.id == id and (it.status or 0) == 0 then
                         if bag_free_slots(0) <= 0 then
-                            log('Inventory ' .. label .. ': main inventory full - could not pull more ' .. (res.items[id] and res.items[id].en or id) .. ' out of ' .. src .. '.')
+                            log('Inventory ' .. label .. ': main inventory full - could not pull more ' .. (ITEMS[id] and ITEMS[id].en or id) .. ' out of ' .. src .. '.')
                             return pulled
                         end
                         local take = math.min(it.count or 0, need - pulled)
                         if move_to_inventory(INV_BAG_IDS[src], i, take) then
                             pulled = pulled + take
-                            log('Inventory ' .. label .. ': pulled ' .. (res.items[id] and res.items[id].en or id) .. ' x' .. take .. ' out of ' .. src .. '.')
+                            log('Inventory ' .. label .. ': pulled ' .. (ITEMS[id] and ITEMS[id].en or id) .. ' x' .. take .. ' out of ' .. src .. '.')
                             coroutine.sleep(config.org_move_delay_seconds)
                         else
                             unusable[src] = true
@@ -1018,7 +1018,7 @@ local function inv_populate(me)
         for i = 1, (tonumber(items.max) or 80) do
             local it = items[i]
             if it and it.id and it.id ~= 0 and not data.items[it.id] then
-                local r = res.items[it.id]
+                local r = ITEMS[it.id]
                 if r then
                     local item_type = infer_item_type(r)
                     local e = {
@@ -1108,7 +1108,7 @@ end
 local function describe_pbx(p)
     local s = string.format('cmd=%02X box=%d slot=%d iw=%d stk=%d res=%02X', p.cmd, p.box, p.post, p.itemw, p.stacks, p.result)
     if p.item ~= 0 then
-        local r = res.items[p.item]
+        local r = ITEMS[p.item]
         s = s .. ' item=' .. (r and r.en or tostring(p.item)) .. ' x' .. p.count .. (p.name ~= '' and (' (' .. p.name .. ')') or '')
     end
     return s
@@ -1601,7 +1601,7 @@ local function inv_plan_sends(data, me, do_pull)
     for _, id in ipairs(ids) do
         local e = data.items[id]
         if type(e) == 'table' and type(id) == 'number' and not protected[id] then
-            local r = res.items[id]
+            local r = ITEMS[id]
             local stack = r and tonumber(r.stack) or 1
             local min_mail = num(e.min_mail, default_min_mail(stack))
             local in_main = totals[id] or 0
@@ -1736,9 +1736,15 @@ local function inv_send(me)
             -- v4.18.0: items the game marks "No Delivery" (flag 0x2000)
             -- can't be mailed, not even to your own characters (unless also
             -- flagged Mail to Account, 0x0010) - skipped with a clear line.
-            local r_it = res.items[s.id]
-            local flags = r_it and tonumber(r_it.flags) or 0
-            local no_delivery = math.floor(flags / 0x2000) % 2 == 1 and math.floor(flags / 0x10) % 2 == 0
+            local r_it = ITEMS[s.id]
+            -- v4.22.0: ITEMS flags is a set of names ({['No Delivery'] = true}),
+            -- not a number - tonumber() gave 0, so this check never fired.
+            local function has(name, bit)
+                local f = r_it and r_it.flags
+                if type(f) == 'table' then return f[name] == true end
+                return math.floor((tonumber(f) or 0) / bit) % 2 == 1
+            end
+            local no_delivery = has('No Delivery', 0x2000) and not has('Mail to Account', 0x10)
             if no_delivery then
                 table.insert(errors, s.name .. ' can\'t be mailed (the game marks it No Delivery) - give it another action than "send" in the item table')
             elseif cur and cur.id == s.id and (cur.count or 0) >= s.count and cur.status == 0 then
@@ -1894,7 +1900,7 @@ local function inv_receive(me, force)
                 local g = pbx_call(PBX.GET, BOX_IN, i, -1, -1, nil, true)
                 if g and g.result == 0x01 then
                     got = got + 1
-                    local r = slots[i].item == GIL_ITEM_ID and {en = 'Gil'} or res.items[slots[i].item]
+                    local r = slots[i].item == GIL_ITEM_ID and {en = 'Gil'} or ITEMS[slots[i].item]
                     table.insert(received, {id = slots[i].item, count = slots[i].count, from = slots[i].name:lower()})
                     log('Inventory rec: received ' .. (r and r.en or tostring(slots[i].item)) .. ' x' .. slots[i].count .. (slots[i].name ~= '' and (' from ' .. slots[i].name) or '') .. '.')
                 elseif g and g.result == 0xB9 then
@@ -2115,6 +2121,8 @@ end
 local function resolve_item(text)
     text = tostring(text or ''):gsub('^%s+', ''):gsub('%s+$', '')
     if text == '' then return nil end
+    -- v2.60.0: ITEMS.find (itemdb.lua) = id, name, long name, any case
+    if type(ITEMS) == 'table' and type(rawget(ITEMS, 'find')) == 'function' then return ITEMS.find(text) end
     local id = tonumber(text)
     if id then return res.items[id] end
     local r = res.items:with('en', text)
@@ -2531,7 +2539,7 @@ windower.register_event('incoming chunk', function(id)
 end)
 
 local function item_label(id)
-    local r = res.items[id]
+    local r = ITEMS[id]
     return r and r.en or tostring(id)
 end
 
@@ -2589,7 +2597,7 @@ local function sell_plan(data, do_pull)
                 amount = math.min(target, totals[id] or 0)
             end
             if amount > 0 or (elsewhere[id] or 0) > 0 then
-                local r = res.items[id]
+                local r = ITEMS[id]
                 if r and r.flags and r.flags['No NPC Sale'] then
                     table.insert(cant, e.name or item_label(id))
                     elsewhere[id] = nil
@@ -3024,8 +3032,8 @@ local function inv_rebuild()
         elseif type(e) == 'table' then
             total = total + 1
             local label = tostring(e.name or id)
-            if type(id) == 'number' and tostring(e.name or '') == '' and res.items[id] then
-                e.name = res.items[id].en
+            if type(id) == 'number' and tostring(e.name or '') == '' and ITEMS[id] then
+                e.name = ITEMS[id].en
                 table.insert(notes, id .. ': name filled in (' .. e.name .. ')')
             end
             local raw = tostring(e.action == nil and '' or e.action)
@@ -3152,7 +3160,7 @@ end
 -- `want` are there (GardenHelper: a seed missing when planting).
 -- Returns how many are in main inventory afterwards, nil = unknown item.
 function M.pull_item(item_name, want)
-    local item = res.items:with('name', item_name)
+    local item = ITEMS:with('name', item_name)
     if not item then return nil end
     local function have()
         local n = 0
@@ -3532,4 +3540,8 @@ end
     once right before the rec step (GardenHelper v2.45.0 //gh full: RoE
     objectives + Unity chat line, which fill rec's wait after the last
     Send). Cleared when used; no rec step = left for the host.
+  v4.22.0 (2026-12-20) - The No Delivery check works: Windower's
+    resources give item flags as a set of names, and tonumber() of it was
+    nil -> 0, so No Delivery items were never caught before the Set (the
+    game's BB answer still stopped them). GardenHelper v2.55.0.
 ]]

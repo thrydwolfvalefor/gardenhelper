@@ -4610,3 +4610,52 @@ time - GardenHelper's own changelog starts fresh below.
 - A character already holding the (Rare) shank only mails it. Ends with `BuyResult: DONE / FAILED / BUSY`.
 - `//gh buy list`; config `greeter_buys`, `greeter_via`, `greeter_walk_seconds`, `greeter_nav_seconds`.
 - Pairs with MuleLogger v2.56.0 (`//ml buy shank1`). Backup: backup/GardenHelper, CHANGELOG, README v2.53.0 (2026-12-18).
+
+## v2.55.0 (2026-12-20) - //gh buy shank1 fixed (Mark)
+
+- Genpopvf, first character of `//ml buy shank1`: "greeter.lua:321: attempt to perform arithmetic on field 'flags'
+  (a table value)". Windower's resources give an item's flags as a set of names (`{Rare = true}`), not a number. The
+  Rare check now reads either.
+- inv.lua v4.22.0: the same mistake meant the "No Delivery" check before mailing never fired (the game's own BB
+  answer still stopped those items).
+- Backup: backup/GardenHelper, greeter, inv, CHANGELOG v2.54.0 (2026-12-20).
+
+## v2.56.0 (2026-12-20) - //gh buy: "attempt to yield across metamethod/C-call boundary" (Mark)
+
+- Seedsvf, right after "leaving through the Green Thumb Moogle": greeter.lua ran the whole trip inside `pcall`, and
+  Lua 5.1 can't sleep (yield) inside `pcall`, so the first wait ended it. The trip now runs in its own coroutine that
+  passes each wait on to Windower; an error still ends as "BuyResult: FAILED ...".
+- Before each `aa nav` it waits (up to 8s) for the player to be idle: right after the purchase the talk wasn't quite
+  over, and AA stopped the walk back to the Mog Dinghy ("stopped walking to the Home Point #2", Craftvf 12/21).
+- If the character stands still for 6s with no zone change during an `aa nav` (AA waiting for you to walk), GardenHelper
+  starts the nav again, up to 3 times - no hand walking needed.
+- Backup: backup/GardenHelper, greeter v2.55.0 (2026-12-20).
+
+## v2.57.0 (2026-12-21) - Greeter waypoints recorded in game (Mark)
+
+- Port San d'Oria: the straight walk from the Mog Dinghy to the Greeter Moogle is blocked (Woodvf 12/21: stuck at
+  X 58.4, Y -108.8, 18 yalms away), and the way back to the Dinghy failed too.
+- `//gh buy via add` saves where you stand as the next waypoint for the zone you're in (`data/greeter_via.lua`, every
+  character on this PC). `//gh buy via undo | list | clear`.
+- The buy walks the waypoints in order to the Greeter Moogle, and backwards to the Mog Dinghy afterwards.
+- Backup: backup/GardenHelper, greeter, CHANGELOG v2.56.0 (2026-12-21).
+
+## v2.58.0 (2026-12-21) - Waypoint walk starts at the closest point (Mark)
+
+- `//gh buy` starts the recorded route at the waypoint closest to where you stand, both toward the Greeter Moogle
+  and back toward the Mog Dinghy, instead of always from the first (or last) one.
+- Backup: backup/GardenHelper, greeter v2.57.0 (2026-12-21).
+
+## v2.59.0 (2026-12-21) - Waypoint routes without stops (Mark: "it looks robotic")
+
+- The recorded routes are run through without stopping at each waypoint: a point counts as reached at 2 yalms and
+  the character turns toward the next one while still running. Only the end of the route stops. One chat line per
+  route instead of one per point.
+- `walk_to_xy` options `pass_through` and `quiet`.
+- Backup: backup/GardenHelper, greeter v2.58.0 (2026-12-21).
+
+## v2.60.0 (2026-12-28) - leaner
+- New `itemdb.lua`: item lookups read `data/items_lite.dat` (3 MB on disk, one line per item id, built from Windower's `res/items.lua` on first use and rebuilt when it changes) instead of Windower's `res.items`, which costs ~25 MB in every addon that touches it. Only the last few hundred items used stay in memory.
+- All `res.items` uses (GardenHelper.lua, inv.lua, fast.lua, greeter.lua, capture.lua) go through `ITEMS`. Item flags come back as Windower's set of names, plus `Mail to Account` (0x0010) for the mail check.
+- Garbage collection: `setpause 110` / `setstepmul 300`, a full collect 12s after each zone change and every 60s while idle, a small step every 60s during a run.
+- Release note: `itemdb.lua` must be in manifest.txt; `data/items_lite.dat` is not shipped (built in game).

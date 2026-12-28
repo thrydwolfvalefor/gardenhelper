@@ -96,7 +96,7 @@ local function params_of(d, from)   -- 8 u32 starting at byte `from` (1-based)
 end
 
 local function item_name(id, long)
-    local it = res.items[id]
+    local it = ITEMS[id]
     if not it then return 'item ' .. tostring(id) end
     return (long and it.enl) or it.en
 end
@@ -122,7 +122,7 @@ end
 
 -- Main-inventory slot (status 0) holding item_name, or nil.
 local function inventory_slot(item_name_wanted)
-    local r = res.items:with('en', item_name_wanted) or res.items:with('enl', item_name_wanted:lower())
+    local r = ITEMS:with('en', item_name_wanted) or ITEMS:with('enl', item_name_wanted:lower())
     if not r then return nil end
     local bag = windower.ffxi.get_items(0)
     if type(bag) ~= 'table' then return nil end

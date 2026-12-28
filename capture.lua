@@ -144,8 +144,7 @@ local function write_packet(dir, id, data, injected, blocked)
         if who then line = line .. '  [' .. who .. ']' end
         local item_id = tonumber(p['Item'])
         if item_id and item_id > 0 then
-            local ok3, res = pcall(require, 'resources')
-            local it = ok3 and res.items[item_id]
+            local it = ITEMS and ITEMS[item_id]   -- v2.60.0: itemdb, not res.items
             if it then line = line .. '  {' .. it.en .. '}' end
         end
     end

@@ -1,6 +1,6 @@
 _addon.name = 'GardenHelper'
 _addon.author = 'Shadowhammer'
-_addon.version = '2.54.0'
+_addon.version = '2.60.0'
 _addon.language = 'english'
 _addon.commands = {'gardenhelper', 'gh'}
 
@@ -38,6 +38,41 @@ end
 local CHARACTER_FILE_LOADED = load_sibling('characters.lua')
 local CHARACTER_FILE = CHARACTER_FILE_LOADED or {}
 local ENTITY_LIST = load_sibling('entities.lua') or {}
+
+-- v2.60.0 (Mark: "GH and ML need to run leaner"): items come from
+-- data/items_lite.dat through itemdb.lua (one small read per item, a
+-- small cache) instead of Windower's ITEMS - that table is ~25 MB in
+-- every addon that touches it and was most of GardenHelper's memory.
+-- Falls back to ITEMS if itemdb.lua won't load. (Globals: the main
+-- chunk is at Lua's 200-local limit.)
+-- (res.items is only touched when itemdb.lua won't load: any look at it
+-- loads the whole 25 MB table.)
+ITEMS = load_sibling('itemdb.lua')
+if ITEMS then ITEMS.DAT_FILE = windower.addon_path .. 'data/items_lite.dat' else ITEMS = res.items end
+
+-- v2.60.0: garbage collection. Lua's default lets the heap grow to twice
+-- what is live before it collects; 110 keeps it within ~10%, and the
+-- higher step multiplier finishes each cycle sooner. With ITEMS gone
+-- the heap is a few MB, so a full collect is a few milliseconds. GH_GC
+-- also collects after every zone change (once things settle) and every
+-- gc_idle_seconds while nothing is running (a small step while a run is on).
+collectgarbage('setpause', 110)
+collectgarbage('setstepmul', 300)
+GH_GC = {pending = false, idle_seconds = 60, runs = 0}
+function GH_GC.collect(reason)
+    local before = collectgarbage('count')
+    collectgarbage('collect')
+    GH_GC.runs = GH_GC.runs + 1
+    GH_GC.last = {at = os.time(), before = before, after = collectgarbage('count'), reason = reason}
+end
+function GH_GC.later(seconds, reason)
+    if GH_GC.pending then return end
+    GH_GC.pending = true
+    coroutine.schedule(function()
+        GH_GC.pending = false
+        GH_GC.collect(reason)
+    end, seconds or 5)
+end
 
 -- Configuration
 local config = {
@@ -1683,7 +1718,7 @@ end
 
 -- How many of item_name are in main inventory (nil = not a real item name).
 local function get_item_count(item_name)
-    local item = res.items:with('name', item_name)
+    local item = ITEMS:with('name', item_name)
     if not item then
         return nil
     end
@@ -1759,7 +1794,12 @@ local function walk_to_xy(x, y, label, opts)
         return true
     end
 
-    log('Walking to ' .. label .. ' (' .. string.format('%.1f', dist) .. ' yalms, by X/Y)...')
+    -- v2.59.0: opts.quiet = no "Walking to" line (waypoint routes)
+    if opts.quiet then
+        debug_log('Walking to ' .. label .. ' (' .. string.format('%.1f', dist) .. ' yalms, by X/Y)...')
+    else
+        log('Walking to ' .. label .. ' (' .. string.format('%.1f', dist) .. ' yalms, by X/Y)...')
+    end
 
     local waited = 0
     local since_check = 0
@@ -1824,10 +1864,16 @@ local function walk_to_xy(x, y, label, opts)
         end
     end
 
-    windower.ffxi.run(false)
-    coroutine.sleep(0.2)
+    -- v2.59.0 (Mark: "no pausing between each point, it looks robotic"):
+    -- opts.pass_through = keep running at the waypoint, the next walk_to_xy
+    -- turns toward the next point without a stop.
+    if not (opts.pass_through and arrived and state.running) then
+        windower.ffxi.run(false)
+        coroutine.sleep(0.2)
+    end
 
     if not state.running then
+        windower.ffxi.run(false)
         debug_log('walk_to_xy: stop requested mid-walk to ' .. label)
         return false
     end
@@ -6187,7 +6233,7 @@ local function garden_command(...)
         -- //gh buy shank1 | list | help (v2.54.0, greeter.lua): Greeter
         -- Moogle prize -> back to the garden -> mailed. Ends with
         -- "BuyResult: DONE / FAILED / BUSY ..." (MuleLogger //ml buy shank1).
-        if sub == nil or sub == 'help' or sub == 'list' then
+        if sub == nil or sub == 'help' or sub == 'list' or sub == 'via' then
             state.greeter.command(args)
             return
         end
@@ -6397,6 +6443,7 @@ state.release_keys()
 windower.register_event('unload', function()
     state.release_keys()
     windower.ffxi.run(false)
+    if type(ITEMS) == 'table' and type(rawget(ITEMS, 'close')) == 'function' then pcall(ITEMS.close) end
     if state.running then
         log('Addon unloading - stopping all operations')
         state.running = false
@@ -6469,7 +6516,21 @@ windower.register_event('zone change', function(new_zone_id, old_zone_id)
     state.available_furrows_checked_at = nil
     state.last_arrival_epoch = os.time()
     state.storage.record_later(10)   -- v2.26.0
+    GH_GC.later(12, 'zone')          -- v2.60.0: what the last zone left behind
 end)
+
+-- v2.60.0: idle garbage collection - a full collect every
+-- GH_GC.idle_seconds while nothing runs, a small step while a run is on.
+coroutine.schedule(function()
+    while true do
+        coroutine.sleep(GH_GC.idle_seconds)
+        if state.running then
+            collectgarbage('step', 64)
+        else
+            GH_GC.collect('idle')
+        end
+    end
+end, 30)
 
 -- v2.28.0: Kitron Macaron count follows item changes.
 windower.register_event('add item', state.km.item_event)
@@ -7219,4 +7280,57 @@ state.storage.record_later(3)   -- v2.26.0: already logged in when loaded
     login campaign it was learned in). Ends with "BuyResult: DONE /
     FAILED / BUSY". //gh buy list. Config: greeter_buys, greeter_via.
     Backup: backup/GardenHelper, CHANGELOG, README v2.53.0 (2026-12-18).
+  v2.55.0 (2026-12-20) - //gh buy shank1 fixed (Mark: error on Genpopvf,
+    "greeter.lua:321: attempt to perform arithmetic on field 'flags' (a
+    table value)"). Windower's resources give an item's flags as a set of
+    names ({Rare = true}), not a number; the Rare check now reads either.
+    inv.lua v4.22.0: the same mistake made the "No Delivery" check before
+    mailing never fire. Backup: backup/GardenHelper, greeter, inv,
+    CHANGELOG v2.54.0 (2026-12-20).
+  v2.56.0 (2026-12-20) - //gh buy shank1: "attempt to yield across
+    metamethod/C-call boundary" (Mark, Seedsvf - right after "leaving
+    through the Green Thumb Moogle"). greeter.lua ran the trip inside
+    pcall, and Lua 5.1 can't sleep inside pcall; the first sleep ended it.
+    It now runs in its own coroutine that passes the sleeps on and still
+    turns an error into "BuyResult: FAILED". Also waits for the player to
+    be idle before each aa nav (Craftvf: AA stopped the walk back to the
+    Mog Dinghy because the purchase talk wasn't quite over). Backup: backup/GardenHelper,
+    greeter v2.55.0 (2026-12-20).
+  v2.57.0 (2026-12-21) - Greeter walking waypoints recorded in game (Mark:
+    Port San d'Oria - Woodvf stuck at X 58.4, Y -108.8 on the straight walk
+    from the Mog Dinghy). //gh buy via add saves where you stand as the next
+    waypoint for the zone (data/greeter_via.lua, every character on this
+    PC); undo / list / clear. The buy walks them in order to the Greeter
+    Moogle and backwards to the Mog Dinghy. Backup: backup/GardenHelper,
+    greeter, CHANGELOG v2.56.0 (2026-12-21).
+  v2.58.0 (2026-12-21) - The waypoint walk starts at the waypoint closest
+    to where you stand (Mark), toward the Greeter Moogle and back toward the
+    Mog Dinghy alike - not always from #1 / the last one. Backup:
+    backup/GardenHelper, greeter v2.57.0 (2026-12-21).
+  v2.59.0 (2026-12-21) - Waypoint routes run through without stopping
+    (Mark: "no pausing between each point, it looks robotic"). walk_to_xy
+    opts.pass_through keeps running when a waypoint is reached (2 yalms
+    counts as reached), opts.quiet drops the per-point "Walking to" line;
+    the greeter routes use both; only the last stop halts. Backup:
+    backup/GardenHelper, greeter v2.58.0 (2026-12-21).
+v2.60.0 (2026-12-28) - leaner: items from disk, tighter garbage collection
+    - Mark: "GH and ML need to run leaner ... really good garbage collection".
+    - Windower's res.items (all ~23,800 items as Lua tables) costs ~25 MB in
+      every addon that touches it - it was most of GardenHelper's memory
+      (28 MB after a collect in the memory reports). New itemdb.lua keeps
+      the items in data/items_lite.dat (3 MB on disk, one 96-byte line per
+      item id): an id is one seek + read, names are found by scanning the
+      file in pieces, and only the last few hundred items used stay in
+      memory. Built from res/items.lua on first use (~0.4s) and again when
+      Windower updates that file. Tested: 23,825 items, 30,000 lookups in
+      0.12s, heap after lookups ~60 KB.
+    - All res.items uses (GardenHelper.lua, inv.lua, fast.lua, greeter.lua,
+      capture.lua) now go through ITEMS. Flags come back as Windower's set
+      of names (plus 'Mail to Account' for 0x0010, which the mail check
+      asked for and the set never had).
+    - Garbage collection: setpause 110 / setstepmul 300 (heap stays near
+      what is really in use instead of up to double), a full collect 12s
+      after every zone change, every 60s while idle, a small step every
+      60s during a run. Before, GardenHelper only collected inside //gh
+      memory.
 ]]

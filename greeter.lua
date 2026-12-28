@@ -72,7 +72,7 @@ local function save_data(t)
     for _, id in ipairs(ids) do
         local e = t.items[id]
         f:write(string.format('        [%d] = {steps = %q, price = %d, camp = %q, at = %q, by = %q},   -- %s\n', id,
-            e.steps or '', tonumber(e.price) or 0, e.camp or '', e.at or '', e.by or '', res.items[id] and res.items[id].en or '?'))
+            e.steps or '', tonumber(e.price) or 0, e.camp or '', e.at or '', e.by or '', ITEMS[id] and ITEMS[id].en or '?'))
     end
     f:write('    },\n}\n')
     f:close()
@@ -144,7 +144,7 @@ local function check_learn(sess, upto)
             for i = sess.last + 1, upto do parts[#parts + 1] = sess.steps[i].opt .. ':' .. (sess.steps[i].auto and 1 or 0) end
             if #parts > 0 then
                 local data = load_data()
-                local nm = res.items[id] and res.items[id].en or ('item ' .. id)
+                local nm = ITEMS[id] and ITEMS[id].en or ('item ' .. id)
                 local price = 0
                 if M.price and os.clock() - M.price.t < 120 and M.price.item == nm:lower() then price = M.price.price end
                 data.items[id] = {steps = table.concat(parts, ','), price = price, camp = (camp_now()),
@@ -229,10 +229,46 @@ end
 
 -- Windurst: AutoAttack's aa nav (Home Point warps), then nav's guidance off.
 local function nav_to(code, zone, label)
+    -- v2.56.0 (Craftvf 12/21): right after the purchase the game still had
+    -- the player "in an event" for a moment, and AA's nav stops walking
+    -- when the status isn't idle ("stopped walking to the Home Point #2 --
+    -- walk there and AA warps"). Wait for idle first (up to 8s).
+    local waited = 0
+    while waited < 8 do
+        local p = windower.ffxi.get_player()
+        if not p or p.status == 0 then break end
+        coroutine.sleep(0.25)
+        waited = waited + 0.25
+    end
+    coroutine.sleep(0.5)
     log('Greeter: AutoAttack aa nav to ' .. label .. '...')
     local before = state.zone_change_count
     aa('nav ' .. code)
-    local z = wait_zone(before, tonumber(config.greeter_nav_seconds) or 150)
+    -- v2.56.0 (Mark: "fully automated"): AA's nav can stop walking and wait
+    -- for you ("walk there and AA warps"). Standing still for 6s with no
+    -- zone change = start the nav again, up to 3 times.
+    local limit = tonumber(config.greeter_nav_seconds) or 150
+    state.expecting_zone = true
+    local t0 = os.clock()
+    local last, still, resends = nil, 0, 0
+    while os.clock() - t0 < limit and state.running and state.zone_change_count == before do
+        coroutine.sleep(1)
+        local m = windower.ffxi.get_mob_by_target('me')
+        local p = windower.ffxi.get_player()
+        if m and m.x then
+            if last and math.abs(m.x - last.x) + math.abs(m.y - last.y) < 0.3 then still = still + 1 else still = 0 end
+            last = {x = m.x, y = m.y}
+        end
+        if still >= 6 and resends < 3 and p and p.status == 0 and state.zone_change_count == before then
+            resends = resends + 1
+            still = 0
+            log('Greeter: not moving toward ' .. label .. ' - starting aa nav again (' .. resends .. '/3)...')
+            aa('nav cancel')
+            coroutine.sleep(0.5)
+            aa('nav ' .. code)
+        end
+    end
+    local z = wait_zone(before, 30)
     if z ~= zone then
         error_log('Greeter: aa nav did not bring you to ' .. label .. ' (' .. (z and ('landed in ' .. gh.zone_name(z)) or 'no zone change') ..
             ') - is AutoAttack loaded, and are the Home Points there unlocked on this character?')
@@ -244,6 +280,53 @@ local function nav_to(code, zone, label)
     aa('nav cancel')
     coroutine.sleep(0.5)
     return true
+end
+
+-- v2.57.0 (Mark: "teach the nav points from the Mog Dinghy in Port San
+-- d'Oria to the Greeter Moogle"; Woodvf 12/21 stuck at X 58.4, Y -108.8):
+-- waypoints recorded in game with //gh buy via add, per zone, in
+-- data/greeter_via.lua (shared by every character on this PC). Walked in
+-- order to the Greeter Moogle, and backwards to the Mog Dinghy.
+local VIA_FILE = windower.addon_path .. 'data/greeter_via.lua'
+local function via_load()
+    local chunk = loadfile(VIA_FILE)
+    local ok, t = false, nil
+    if chunk then ok, t = pcall(chunk) end
+    return (ok and type(t) == 'table') and t or {}
+end
+local function via_save(t)
+    local zones = {}
+    for z in pairs(t) do table.insert(zones, z) end
+    table.sort(zones)
+    local out = {'-- GardenHelper: walking waypoints to the Greeter Moogle, per zone (//gh buy via add). Port Mog Dinghy -> Greeter Moogle order.', 'return {'}
+    for _, z in ipairs(zones) do
+        local pts = {}
+        for _, wp in ipairs(t[z]) do table.insert(pts, string.format('{x = %.1f, y = %.1f}', wp.x, wp.y)) end
+        table.insert(out, string.format('    [%d] = {%s},   -- %s', z, table.concat(pts, ', '), gh.zone_name(z)))
+    end
+    table.insert(out, '}')
+    local f = io.open(VIA_FILE, 'w')
+    if f then f:write(table.concat(out, '\n') .. '\n') f:close() end
+end
+local function via_for(zone)
+    local v = via_load()[zone]
+    if type(v) == 'table' and #v > 0 then return v end
+    return type(config.greeter_via) == 'table' and config.greeter_via[zone] or nil
+end
+
+-- v2.58.0 (Mark): the walk starts at the waypoint closest to where you
+-- stand (not always #1). Returns that index, or 1.
+local function nearest_via(via)
+    local m = windower.ffxi.get_mob_by_target('me')
+    if not m or not m.x then return 1 end
+    local best, bd = 1, nil
+    for i, wp in ipairs(via) do
+        if wp.x and wp.y then
+            local d = (wp.x - m.x) ^ 2 + (wp.y - m.y) ^ 2
+            if not bd or d < bd then best, bd = i, d end
+        end
+    end
+    return best
 end
 
 local function greeter_mob()
@@ -258,12 +341,17 @@ local function walk_to_greeter(zone)
         local m = greeter_mob()
         return m and m.distance and math.sqrt(m.distance) <= 4
     end
-    local via = type(config.greeter_via) == 'table' and config.greeter_via[zone]
-    if type(via) == 'table' then
-        for i, wp in ipairs(via) do
+    local via = via_for(zone)
+    if type(via) == 'table' and #via > 0 then
+        local first = nearest_via(via)
+        if #via > first then log('Greeter: walking the recorded route to the Greeter Moogle (waypoints ' .. first .. '-' .. #via .. ')...') end
+        for i = first, #via do
+            local wp = via[i]
             if close_enough() or not state.running then break end
-            if wp.x and wp.y then gh.walk_to_xy(wp.x, wp.y, NAME .. ' waypoint ' .. i, {timeout = 30}) end
+            -- v2.59.0: run through the points without stopping
+            if wp.x and wp.y then gh.walk_to_xy(wp.x, wp.y, NAME .. ' waypoint ' .. i, {timeout = 30, tolerance = 2, pass_through = true, quiet = true}) end
         end
+        if close_enough() then windower.ffxi.run(false) coroutine.sleep(0.2) end
     end
     if not close_enough() and state.running then
         gh.walk_to_xy(spot.x, spot.y, NAME, {tolerance = 3, timeout = tonumber(config.greeter_walk_seconds) or 45, stop_check = close_enough})
@@ -306,19 +394,35 @@ local function buy_once(mob, entry, item_id)
     return false, 'nothing came (fewer login points than the price, or this campaign\'s limit reached?)'
 end
 
+-- v2.55.0: Windower's resources give an item's flags as a set of names
+-- ({Rare = true, ...}); the raw file has a number. Either works here.
+local function item_has_flag(r, name, bit)
+    local f = r and r.flags
+    if type(f) == 'table' then
+        if f[name] then return true end
+        if type(f.contains) == 'function' then
+            local ok, yes = pcall(f.contains, f, name)
+            return ok and yes or false
+        end
+        return false
+    end
+    f = tonumber(f) or 0
+    return math.floor(f / bit) % 2 == 1
+end
+
 -- //gh buy <key>. Returns status ('DONE'/'SKIP'/'FAILED'), text.
 local function run(key)
     local buys = type(config.greeter_buys) == 'table' and config.greeter_buys or DEFAULT_BUYS
     local b = buys[key] or DEFAULT_BUYS[key]
     if not b then return 'FAILED', 'unknown buy "' .. tostring(key) .. '" (known: shank1)' end
-    local r = res.items:with('en', b.item) or res.items:with('enl', tostring(b.item):lower())
+    local r = ITEMS:with('en', b.item) or ITEMS:with('enl', tostring(b.item):lower())
     if not r then return 'FAILED', 'no item called "' .. tostring(b.item) .. '"' end
     local item_id, iname = r.id, r.en
     local me = (my_name() or ''):lower()
     local mail_to = tostring(b.mail_to or ''):lower()
     local entry = load_data().items[item_id]
     local have = count_everywhere(item_id)
-    local rare = r.flags and math.floor(r.flags / 0x8000) % 2 == 1
+    local rare = item_has_flag(r, 'Rare', 0x8000)   -- v2.55.0: flags is a set (Genpopvf 12/20: arithmetic on a table)
 
     local start = zone_now()
     local bought = false
@@ -381,6 +485,18 @@ local function run(key)
                     gh.enter_garden_from_port(PORT_WINDURST)
                 end
             else
+                -- v2.57.0: the recorded waypoints backwards, toward the Mog Dinghy
+                local via = via_for(city)
+                if type(via) == 'table' and #via > 0 then
+                    local first = nearest_via(via)
+                    if first > 1 then log('Greeter: walking the recorded route back to the Mog Dinghy (waypoints ' .. first .. '-1)...') end
+                    for i = first, 1, -1 do
+                        if not state.running then break end
+                        local wp = via[i]
+                        if wp.x and wp.y then gh.walk_to_xy(wp.x, wp.y, 'Mog Dinghy waypoint ' .. i, {timeout = 30, tolerance = 2, pass_through = i > 1, quiet = true}) end
+                    end
+                    windower.ffxi.run(false)
+                end
                 gh.enter_garden_from_port(city)
             end
         end
@@ -404,23 +520,67 @@ local function run(key)
     return 'DONE', (bought and 'bought=1' or 'bought=0') .. ' mailed=' .. mail_to .. ':' .. n
 end
 
+-- v2.56.0 (Mark, Seedsvf 12/20: "attempt to yield across metamethod/C-call
+-- boundary"): pcall can't wrap a step that sleeps (Lua 5.1) - the buy
+-- trip sleeps. This catches errors like pcall but runs f in its own
+-- coroutine and passes every sleep (yield) on to Windower and back.
+local function safe_call(f, ...)
+    local co = coroutine.create(f)
+    local res = {coroutine.resume(co, ...)}
+    while coroutine.status(co) ~= 'dead' do
+        res = {coroutine.resume(co, coroutine.yield(unpack(res, 2, table.maxn(res))))}
+    end
+    return unpack(res, 1, table.maxn(res))
+end
+
 function M.command(args)
     local key = tostring(args[2] or ''):lower()
     if key == '' or key == 'help' then
         log('//gh buy shank1 - to the Greeter Moogle of the city you came from, buy the Savory Shank (login points), back to the Mog Garden, mail it to Shadowhammer. Buy one by hand once first (GardenHelper learns the menu). //gh buy list = what is learned.')
         return
     end
+    if key == 'via' then
+        -- v2.57.0: //gh buy via add | undo | list | clear
+        local sub = tostring(args[3] or 'list'):lower()
+        local zone = zone_now()
+        local t = via_load()
+        if sub == 'add' then
+            local m = windower.ffxi.get_mob_by_target('me')
+            if not m or not m.x then error_log('Greeter: no position right now.') return end
+            t[zone] = t[zone] or {}
+            table.insert(t[zone], {x = m.x, y = m.y})
+            via_save(t)
+            log(string.format('Greeter: waypoint %d for %s saved (X %.1f, Y %.1f). Walk on and //gh buy via add at the next corner; stop next to the Greeter Moogle.', #t[zone], gh.zone_name(zone), m.x, m.y))
+        elseif sub == 'undo' then
+            if t[zone] and #t[zone] > 0 then table.remove(t[zone]) via_save(t) end
+            log('Greeter: ' .. gh.zone_name(zone) .. ' now has ' .. (t[zone] and #t[zone] or 0) .. ' waypoint(s).')
+        elseif sub == 'clear' then
+            t[zone] = nil
+            via_save(t)
+            log('Greeter: waypoints for ' .. gh.zone_name(zone) .. ' cleared.')
+        else
+            local n = 0
+            for z, pts in pairs(t) do
+                n = n + 1
+                local parts = {}
+                for i, wp in ipairs(pts) do table.insert(parts, string.format('%d: %.1f,%.1f', i, wp.x, wp.y)) end
+                log('Greeter: ' .. gh.zone_name(z) .. ' - ' .. table.concat(parts, ' | '))
+            end
+            if n == 0 then log('Greeter: no waypoints recorded. Stand at the Mog Dinghy landing, walk toward the Greeter Moogle and //gh buy via add at each corner.') end
+        end
+        return
+    end
     if key == 'list' then
         local data, n = load_data(), 0
         for id, e in pairs(data.items) do
             n = n + 1
-            log(string.format('Greeter: %s - %s login campaign%s, learned %s by %s.', res.items[id] and res.items[id].en or tostring(id),
+            log(string.format('Greeter: %s - %s login campaign%s, learned %s by %s.', ITEMS[id] and ITEMS[id].en or tostring(id),
                 e.camp or '?', (tonumber(e.price) or 0) > 0 and (', ' .. e.price .. ' points') or '', e.at or '?', e.by or '?'))
         end
         if n == 0 then log('Greeter: nothing learned yet - buy a prize from a Greeter Moogle by hand once.') end
         return
     end
-    local ok, status, text = pcall(run, key)
+    local ok, status, text = safe_call(run, key)
     if not ok then status, text = 'FAILED', 'error: ' .. tostring(status) end
     if status ~= 'DONE' then error_log('Buy ' .. key .. ': ' .. tostring(text)) end
     log('BuyResult: ' .. status .. ' ' .. key .. ' ' .. tostring(text) .. ' camp=' .. ((camp_now()):gsub(' ', '_')))
