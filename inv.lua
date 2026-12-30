@@ -9,7 +9,10 @@
 --   drop - drops every action = "drop" item in main inventory and passes
 --          them in the treasure pool. Also runs by itself (auto_drop):
 --          drop items are dropped as they land in main inventory and
---          passed as they hit the treasure pool
+--          passed as they hit the treasure pool. drop list / add /
+--          remove (v4.23.0) change the drop list from in game. Items
+--          with drop_when_full = true (v4.24.0) keep their own action,
+--          but are dropped while farming with main inventory nearly full
 --   pop  - adds every main-inventory item ItemTable.lua doesn't list yet
 --          with action = "" (sorted to the top for review)
 --   send - mails action = "send" items to their mail_to once there are
@@ -45,7 +48,7 @@ local packets = require('packets')
 local config, state = gh.config, gh.state
 local log, error_log = gh.log, gh.error_log
 
-local M = {version = '4.22.0'}
+local M = {version = '4.25.0'}
 local STEPS = {'sell', 'drop', 'pop', 'send', 'rec', 'org'}
 -- characters.lua modules switch per step (automatic runs only). drop
 -- has no switch - it always runs.
@@ -338,6 +341,12 @@ local function load_table_file(path, label)
     return data
 end
 
+local function num(v, default)
+    v = tonumber(v)
+    if v == nil then return default end
+    return math.max(math.floor(v), 0)
+end
+
 local function trim_lower(v)
     return (tostring(v == nil and '' or v):gsub('%s', ''):lower())
 end
@@ -529,6 +538,12 @@ local function serialize_items(data)
     w('--       "drop"   //gh drop drops every copy in main inventory and passes it in the treasure')
     w('--                pool (PullFromBags = true: every copy in every bag). settings.auto_drop: also')
     w('--                done by itself the moment one lands in main inventory / drops.')
+    w('--   drop_when_full = true (only on lines that have it; //gh drop full <item> sets it): the action')
+    w('--               stays as it is, but out farming (not in a town, Mog House or the Mog Garden)')
+    w('--               with main inventory nearly full (settings.drop_full_free_slots) it is dropped /')
+    w('--               passed to make room - only as many stacks as needed, never below min_save.')
+    w('--               Needs auto_drop = true.')
+    w('--   drop_was  = the action the item had before //gh drop add (//gh drop remove puts it back).')
     w('--   mail_to   = character //gh send mails it to (yours or anyone else\'s). "" = never mailed.')
     w('--   min_mail  = mail once there are at least this many. At the stack size (default for new items):')
     w('--               only full stacks are mailed. Below it (e.g. 1): partial stacks go too.')
@@ -576,11 +591,14 @@ local function serialize_items(data)
     w('        -- true: action = "drop" items are dropped the moment they land in main inventory and')
     w('        -- passed the moment they hit the treasure pool (off by default).')
     w('        auto_drop = ' .. tostring(data.settings.auto_drop == true) .. ',')
+    w('        -- drop_when_full = true items are dropped while farming when main inventory has this many')
+    w('        -- free slots or fewer (0 = only when completely full).')
+    w('        drop_full_free_slots = ' .. num(data.settings.drop_full_free_slots, 5) .. ',')
     w('        -- Characters the whole inventory process skips (lowercase).')
     local skips = {}
     for _, n in ipairs(data.settings.skip_characters or {}) do table.insert(skips, lua_str(tostring(n):lower())) end
     w('        skip_characters = {' .. table.concat(skips, ', ') .. '},')
-    local known_settings = {mail_dry_run = true, sell_dry_run = true, drop_dry_run = true, auto_drop = true, skip_characters = true}
+    local known_settings = {mail_dry_run = true, sell_dry_run = true, drop_dry_run = true, auto_drop = true, skip_characters = true, drop_full_free_slots = true}
     local extra = {}
     for k in pairs(data.settings) do
         if not known_settings[k] and type(data.settings[k]) ~= 'table' then table.insert(extra, tostring(k)) end
@@ -888,12 +906,6 @@ local function protected_item_ids()
         if r then ids[r.id] = true end
     end
     return ids
-end
-
-local function num(v, default)
-    v = tonumber(v)
-    if v == nil then return default end
-    return math.max(math.floor(v), 0)
 end
 
 -- mail_to of an entry, lowercase, no spaces ("" = none).
@@ -2532,6 +2544,7 @@ windower.register_event('incoming chunk', function(id)
     if id ~= 0x03C then return end
     if shop.armed then
         shop.opened = true
+        state.shop_open = true   -- v4.25.0: fast.lua / vendors.lua
     elseif vendor.pending and not vendor.busy then
         vendor.busy = true
         coroutine.schedule(vendor_sell, 0)
@@ -2651,7 +2664,14 @@ end
 -- drop any vendor sell still waiting - this sale covers it).
 function M.sell_arm()
     shop.armed, shop.opened = true, false
+    state.shop_open = false
     vendor.pending = false
+end
+
+-- The shop did not open: stop watching (vendors.lua).
+function M.sell_disarm()
+    shop.armed, shop.opened = false, false
+    state.shop_open = false
 end
 
 local sell_open_shop  -- defined below
@@ -2666,6 +2686,7 @@ function M.sell_at_shop()
     end
     local opened = shop.opened
     shop.armed, shop.opened = false, false
+    state.shop_open = false
     if not opened then
         return false, 'the moogle\'s shop did not open within ' .. timeout .. 's'
     end
@@ -2728,10 +2749,16 @@ function M.vendor_prepare()
     local units, err = M.sell_prepare()
     if units == nil then return nil, err end
     if units > 0 then
-        vendor.pending = true
-        log('Inventory sell: ready - talk to any NPC vendor and open its Buy/Sell menu; these sell as soon as the shop opens. //gh sell cancel calls it off.')
+        M.vendor_arm()
     end
     return units
+end
+
+-- Waits for the next NPC shop you open yourself (vendors.lua too, when it
+-- finds no vendor here).
+function M.vendor_arm()
+    vendor.pending = true
+    log('Inventory sell: ready - talk to any NPC vendor and open its Buy/Sell menu; these sell as soon as the shop opens. //gh sell cancel calls it off.')
 end
 
 -- //gh sell cancel. true if a vendor sell was waiting.
@@ -2789,7 +2816,9 @@ end
 -- settings.auto_drop it also happens by itself: dropped the moment one
 -- lands in main inventory, passed the moment one hits the pool.
 ---------------------------------------------------------------------
-local drop_cache = {ids = {}, pull = {}, loaded_at = nil, auto = false, dry = false, logged = {}}
+-- full = {[id] = min_save} of drop_when_full items, free = free slots at
+-- which they start to be dropped.
+local drop_cache = {ids = {}, pull = {}, full = {}, free = 5, loaded_at = nil, auto = false, dry = false, logged = {}}
 
 -- Re-reads the drop list from ItemTable.lua (at most every
 -- auto_drop_refresh_seconds unless forced). A broken file keeps the
@@ -2800,15 +2829,19 @@ local function refresh_drop_cache(force)
     drop_cache.loaded_at = os.time()
     local data = load_items()
     if not data then return end
-    local ids, pull = {}, {}
+    local ids, pull, full = {}, {}, {}
     for id, e in pairs(data.items) do
         if type(e) == 'table' and type(id) == 'number' and item_action(e) == 'drop' then
             ids[id] = true
             if pulls_from_bags(e) then pull[id] = true end
+        elseif type(e) == 'table' and type(id) == 'number' and trim_lower(e.drop_when_full) == 'true' then
+            full[id] = num(e.min_save, 0)
         end
     end
     drop_cache.ids = ids
     drop_cache.pull = pull
+    drop_cache.full = full
+    drop_cache.free = num(data.settings.drop_full_free_slots, 5)
     drop_cache.auto = data.settings.auto_drop ~= false
     drop_cache.dry = data.settings.drop_dry_run == true
 end
@@ -2919,6 +2952,57 @@ end
 -- a few times while it is still finding / missing things.
 local sweep = {scheduled = false, again = 0}
 
+-- Zones that are not "out farming": towns, Mog Garden (280) and the like.
+sweep.town = {}
+for _, z in ipairs({26, 48, 50, 53, 70, 71, 80, 87, 94, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239,
+    240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 252, 256, 257, 280, 281, 284, 285}) do sweep.town[z] = true end
+
+-- Out farming with main inventory nearly full (drop_when_full items may
+-- go). Never while a GardenHelper operation runs.
+function sweep.nearly_full()
+    if not next(drop_cache.full) or state.running or active then return false end
+    local info = windower.ffxi.get_info()
+    if not info or not info.zone or info.zone == 0 or info.mog_house or sweep.town[info.zone] then return false end
+    local items = inv_items(0)
+    if not items or (tonumber(items.max) or 0) == 0 then return false end
+    return bag_free_slots(0) <= drop_cache.free
+end
+
+-- Drops drop_when_full stacks, smallest first, until more than
+-- drop_cache.free slots are free. Counts its own drops (memory shows them
+-- a moment later), so it never drops more stacks than needed.
+function sweep.make_room(protected)
+    if not sweep.nearly_full() then return end
+    local free = bag_free_slots(0)
+    local held = all_bag_totals()
+    local stacks = {}
+    local items = inv_items(0)
+    for index = 1, (tonumber(items.max) or 80) do
+        local it = items[index]
+        if it and it.id and drop_cache.full[it.id] and not protected[it.id] and (it.status or 0) == 0 then
+            table.insert(stacks, {index = index, id = it.id, count = it.count or 0})
+        end
+    end
+    table.sort(stacks, function(a, b)
+        if a.count ~= b.count then return a.count < b.count end
+        return a.index < b.index
+    end)
+    local gone, was_free = {}, free
+    for _, s in ipairs(stacks) do
+        if free > drop_cache.free or state.running or active then break end
+        if (held[s.id] or 0) - s.count >= drop_cache.full[s.id] then
+            local c = drop_stack(s.index, s.id)
+            if c > 0 then
+                held[s.id] = (held[s.id] or 0) - c
+                free = free + 1
+                table.insert(gone, item_label(s.id) .. ' x' .. c)
+                coroutine.sleep(0.3 + math.random() * 0.3)
+            end
+        end
+    end
+    if #gone > 0 then log('Bag nearly full (' .. was_free .. ' free): dropped ' .. table.concat(gone, ', ') .. '.') end
+end
+
 local function auto_drop_sweep()
     sweep.scheduled = false
     refresh_drop_cache(false)
@@ -2937,6 +3021,8 @@ local function auto_drop_sweep()
             end
         end
     end
+    -- Room is judged once the plain drops are through (next look).
+    if not found then sweep.make_room(protected) end
     -- Found something: look again shortly (the drop went through, or the
     -- item was still settling), at most a few times in a row.
     if found and sweep.again > 0 then
@@ -2953,8 +3039,336 @@ local function schedule_sweep()
     coroutine.schedule(auto_drop_sweep, 1 + math.random() * 0.5)
 end
 
+---------------------------------------------------------------------
+-- //gh drop list / add / remove (v4.23.0) - put items on the drop list
+-- while farming, without opening ItemTable.lua. The change is written to
+-- the item table file (every character) and works at once: with auto_drop
+-- on, what is in main inventory is dropped and what is in the treasure
+-- pool is passed. Allowed while another operation runs.
+---------------------------------------------------------------------
+local DROP_EDIT = {
+    words = {add = 'add', list = 'list', new = 'list', remove = 'remove', rem = 'remove', undo = 'remove',
+        full = 'full'},
+    recent = {},     -- item ids seen in the treasure pool, newest first
+    shown = {},      -- ids in the order the last list numbered them
+    last = {},       -- lines as they were before the last add / full (undo)
+}
+
+function DROP_EDIT.saw(id)
+    id = tonumber(id)
+    if not id or id == 0 or id == GIL_ITEM_ID then return end
+    for i, r in ipairs(DROP_EDIT.recent) do
+        if r == id then table.remove(DROP_EDIT.recent, i) break end
+    end
+    table.insert(DROP_EDIT.recent, 1, id)
+    DROP_EDIT.recent[21] = nil
+end
+
+-- Item ids around right now: treasure pool, recent pool drops, then main
+-- inventory (equipped / bazaar items left out). loot[id] = from the pool.
+function DROP_EDIT.nearby()
+    local ids, seen, loot = {}, {}, {}
+    local function put(id, from_pool)
+        if id and id ~= 0 and id ~= GIL_ITEM_ID and not seen[id] then
+            seen[id] = true
+            loot[id] = from_pool or nil
+            table.insert(ids, id)
+        end
+    end
+    for _, t in pairs((windower.ffxi.get_items() or {}).treasure or {}) do
+        if type(t) == 'table' then put(t.item_id, true) end
+    end
+    for _, id in ipairs(DROP_EDIT.recent) do put(id, true) end
+    local items = inv_items(0) or {}
+    for i = 1, (tonumber(items.max) or 80) do
+        local it = items[i]
+        if it and (it.status or 0) == 0 then put(it.id) end
+    end
+    return ids, loot
+end
+
+function DROP_EDIT.rare_ex(id)
+    local f = ITEMS[id] and ITEMS[id].flags
+    return type(f) == 'table' and (f['Rare'] or f['No PC Trade'] or f['Exclusive']) and true or false
+end
+
+-- lowercase, letters / digits only: "phil stone" finds "Phil. Stone".
+function DROP_EDIT.plain(v)
+    return (tostring(v or ''):lower():gsub('[^%w]', ''))
+end
+
+function DROP_EDIT.marked(e)
+    return type(e) == 'table' and trim_lower(e.drop_when_full) == 'true'
+end
+
+-- all = also list items with action save / send (//gh drop full).
+function DROP_EDIT.list(all)
+    local data, err = load_items()
+    if not data then return false, err end
+    local ids, loot = DROP_EDIT.nearby()
+    local protected = protected_item_ids()
+    local fresh, sells = {}, {}
+    for _, id in ipairs(ids) do
+        local action = item_action(data.items[id])
+        if not protected[id] and action ~= 'drop' and ITEMS[id] then
+            if action == '' then
+                table.insert(fresh, id)
+            elseif all or action == 'sell' or loot[id] then
+                table.insert(sells, id)
+            end
+        end
+    end
+    DROP_EDIT.shown = {}
+    local function show(title, group)
+        if #group == 0 then return end
+        log(title)
+        local line = {}
+        for i, id in ipairs(group) do
+            table.insert(DROP_EDIT.shown, id)
+            local action = item_action(data.items[id])
+            table.insert(line, '[' .. #DROP_EDIT.shown .. '] ' .. item_label(id)
+                .. (action ~= '' and (' (' .. action .. ')') or '')
+                .. (DROP_EDIT.marked(data.items[id]) and ' (drop when full)' or '')
+                .. (DROP_EDIT.rare_ex(id) and ' (Rare/Ex)' or ''))
+            if #line == 5 or i == #group then
+                log('  ' .. table.concat(line, '  '))
+                line = {}
+            end
+        end
+    end
+    show('No action yet (loot first):', fresh)
+    show('Has another action:', sells)
+    if #DROP_EDIT.shown == 0 then
+        log('Drop list: nothing in main inventory or the treasure pool that could be added.')
+    else
+        log('Always drop: //gh drop add <numbers or item name>, e.g. //gh drop add 1 3.  Only when farming with '
+            .. num(data.settings.drop_full_free_slots, 5) .. ' or fewer free slots: //gh drop full <numbers or item name>')
+    end
+    return true
+end
+
+-- words -> list of item ids, or nil + error. All numbers = the last
+-- list's numbers; anything else = one item name (exact, or a part of the
+-- name of something nearby / in pool ids).
+function DROP_EDIT.resolve(words, pool)
+    local text = table.concat(words, ' ')
+    if text:match('^[%d%s,]+$') then
+        local out, used = {}, {}
+        for n in text:gmatch('%d+') do
+            local id = DROP_EDIT.shown[tonumber(n)]
+            if not id then
+                return nil, 'no number ' .. n .. ' in the last list - //gh drop list shows it.'
+            end
+            if not used[id] then used[id] = true table.insert(out, id) end
+        end
+        return out
+    end
+    local want = DROP_EDIT.plain(text)
+    if want == '' then return nil, 'no item name given.' end
+    local part, seen = {}, {}
+    for _, id in ipairs(pool) do
+        local r = not seen[id] and ITEMS[id]
+        seen[id] = true
+        if r then
+            local en, enl = DROP_EDIT.plain(r.en), DROP_EDIT.plain(r.enl)
+            if en == want or enl == want then return {id} end
+            if en:find(want, 1, true) or enl:find(want, 1, true) then table.insert(part, id) end
+        end
+    end
+    local exact = resolve_item(text)
+    if exact and exact.id and exact.id ~= GIL_ITEM_ID then return {exact.id} end
+    if #part == 1 then return part end
+    if #part > 1 then
+        local names = {}
+        for _, id in ipairs(part) do table.insert(names, item_label(id)) end
+        return nil, '"' .. text .. '" fits several items: ' .. table.concat(names, ', ') .. '. Type more of the name.'
+    end
+    return nil, 'no item called "' .. text .. '".'
+end
+
+-- Applies the new list right away: pass it in the pool, sweep the bag.
+function DROP_EDIT.apply(ids)
+    refresh_drop_cache(true)
+    if drop_cache.dry then
+        log('drop_dry_run is on in ' .. items_file_name() .. ' - nothing is really dropped.')
+        return
+    end
+    if not drop_cache.auto then
+        log('auto_drop is off in ' .. items_file_name() .. ' - use //gh drop to drop them.')
+        return
+    end
+    local want = {}
+    local tight = sweep.nearly_full()
+    for _, id in ipairs(ids) do want[id] = drop_cache.ids[id] or (tight and drop_cache.full[id]) end
+    local delay = 0.3
+    for index, t in pairs((windower.ffxi.get_items() or {}).treasure or {}) do
+        if type(t) == 'table' and want[t.item_id] then
+            coroutine.schedule(function() windower.ffxi.pass_item(index) end, delay)
+            delay = delay + 0.5
+        end
+    end
+    schedule_sweep()
+end
+
+-- full = mark it drop_when_full and leave its action alone (an item on
+-- the drop list goes back to the action it had).
+function DROP_EDIT.add(words, force, full)
+    local pool = DROP_EDIT.nearby()
+    if full then   -- already dropped = not in the bag: search the drop list too
+        for id, e in pairs((load_items() or {items = {}}).items) do
+            if type(id) == 'number' and item_action(e) == 'drop' then table.insert(pool, id) end
+        end
+    end
+    local ids, err = DROP_EDIT.resolve(words, pool)
+    if not ids then return false, err end
+    local protected = protected_item_ids()
+    local me = current_character_lower()
+    local added, refused, listed, changed = {}, {}, {}, {}
+    local ok, werr = inv_update_items(function(data)
+        for _, id in ipairs(ids) do
+            local r, e = ITEMS[id], data.items[id]
+            local action = item_action(e)
+            local name = item_label(id)
+            if not r then
+                table.insert(refused, name .. ' (unknown item)')
+            elseif protected[id] then
+                table.insert(refused, name .. ' (fertilizer this character uses)')
+            elseif full and action ~= 'drop' and DROP_EDIT.marked(e) or not full and action == 'drop' then
+                table.insert(listed, name)
+            elseif not force and (action == 'ignore' or not full and (action == 'save' or action == 'send')) then
+                table.insert(refused, name .. ' (action is "' .. action .. '")')
+            elseif not force and action ~= 'drop' and DROP_EDIT.rare_ex(id) then
+                table.insert(refused, name .. ' (Rare/Ex)')
+            else
+                if type(e) ~= 'table' then
+                    e = {name = r.en, type = infer_item_type(r), mail_to = '', min_mail = default_min_mail(r.stack),
+                        min_save = 0, mail_cap = 0, store_bag = '', PullFromBags = false}
+                    data.items[id] = e
+                end
+                table.insert(changed, {id = id, action = e.action or '', drop_was = e.drop_was, drop_when_full = e.drop_when_full})
+                if full then
+                    if action == 'drop' then
+                        e.action = e.drop_was or ''
+                        e.drop_was = nil
+                    end
+                    e.drop_when_full = true
+                    table.insert(added, name .. ' (otherwise ' .. (item_action(e) == '' and 'no action' or ('"' .. item_action(e) .. '"')) .. ')')
+                else
+                    e.action = 'drop'
+                    e.drop_was = action ~= '' and action or nil
+                    table.insert(added, name .. (action ~= '' and (' (was "' .. action .. '")') or ''))
+                end
+            end
+            -- This character's own override line wins over the [id] line.
+            for k, o in pairs(data.items) do
+                local oid, who = override_key(k)
+                if not full and oid == id and who == me and type(o) == 'table' and o.action ~= nil and item_action(o) ~= 'drop' then
+                    error_log(name .. ': this character has its own line ["' .. k .. '"] with action "' .. item_action(o) .. '" - that one is used here.')
+                end
+            end
+        end
+        if #added == 0 then return false end
+    end)
+    if not ok then return false, werr end
+    if #changed > 0 then
+        DROP_EDIT.last = changed
+        log((full and 'Drop when the bag is nearly full: ' or 'Now dropping: ') .. table.concat(added, ', ') .. '. Undo: //gh drop remove')
+    end
+    if #listed > 0 then log((full and 'Already marked: ' or 'Already on the drop list: ') .. table.concat(listed, ', ') .. '.') end
+    if #refused > 0 then
+        error_log('NOT added: ' .. table.concat(refused, ', ') .. '. To drop it anyway, put force at the end.')
+    end
+    if #changed > 0 or #listed > 0 then DROP_EDIT.apply(ids) end
+    return #refused == 0
+end
+
+-- No name = undo the last add / full. An item on the drop list goes back
+-- to the action it had (drop_was), else to "" (review); a drop_when_full
+-- item just loses the mark.
+function DROP_EDIT.remove(words)
+    local undo, ids, err = #words == 0, nil, nil
+    local done = {}
+    if undo then
+        if #DROP_EDIT.last == 0 then
+            return false, 'nothing added since GardenHelper loaded - use //gh drop remove <item name>.'
+        end
+    else
+        local data, lerr = load_items_raw()
+        if not data then return false, lerr end
+        local on_list = {}
+        for id, e in pairs(data.items) do
+            if type(id) == 'number' and type(e) == 'table' and (item_action(e) == 'drop' or DROP_EDIT.marked(e)) then
+                table.insert(on_list, id)
+            end
+        end
+        ids, err = DROP_EDIT.resolve(words, on_list)
+        if not ids then return false, err end
+    end
+    local ok, werr = inv_update_items(function(d)
+        local function note(id, e)
+            local a = item_action(e)
+            table.insert(done, item_label(id) .. ' (now ' .. (a == '' and 'no action' or ('"' .. a .. '"'))
+                .. (a ~= 'drop' and DROP_EDIT.marked(e) and ', drop when full' or '') .. ')')
+        end
+        if undo then
+            for _, c in ipairs(DROP_EDIT.last) do
+                local e = d.items[c.id]
+                if type(e) == 'table' then
+                    e.action, e.drop_was, e.drop_when_full = c.action, c.drop_was, c.drop_when_full
+                    note(c.id, e)
+                end
+            end
+        else
+            for _, id in ipairs(ids) do
+                local e = d.items[id]
+                if type(e) == 'table' and item_action(e) == 'drop' then
+                    e.action, e.drop_was = e.drop_was or '', nil
+                    note(id, e)
+                elseif DROP_EDIT.marked(e) then
+                    e.drop_when_full = nil
+                    note(id, e)
+                end
+            end
+        end
+        if #done == 0 then return false end
+    end)
+    if not ok then return false, werr end
+    if undo then DROP_EDIT.last = {} end
+    refresh_drop_cache(true)
+    log(#done > 0 and ('Changed back: ' .. table.concat(done, ', ') .. '.') or 'Not on the drop list - nothing changed.')
+    return true
+end
+
+-- True for //gh drop list / add / full / remove (GardenHelper runs those even
+-- while another operation is going).
+function M.is_drop_edit(args)
+    return tostring(args[1] or ''):lower() == 'drop' and DROP_EDIT.words[tostring(args[2] or ''):lower()] ~= nil
+end
+
+function M.drop_edit(args)
+    local what = DROP_EDIT.words[tostring(args[2] or ''):lower()]
+    local words, force = {}, false
+    for i = 3, #args do table.insert(words, tostring(args[i])) end
+    if (what == 'add' or what == 'full') and #words > 1 and words[#words]:lower() == 'force' then
+        force = true
+        table.remove(words)
+    end
+    local ok, err
+    if what == 'list' or ((what == 'add' or what == 'full') and #words == 0) then
+        ok, err = DROP_EDIT.list(what == 'full')
+    elseif what == 'add' or what == 'full' then
+        ok, err = DROP_EDIT.add(words, force, what == 'full')
+    else
+        ok, err = DROP_EDIT.remove(words)
+    end
+    if err then error_log('Drop list: ' .. tostring(err)) end
+    return ok
+end
+
 windower.register_event('incoming chunk', function(id, original)
     if id ~= 0x020 and id ~= 0x01F and id ~= 0x0D2 then return end
+    -- remembered for //gh drop list (item id at 0x10)
+    if id == 0x0D2 and #original >= 0x12 then DROP_EDIT.saw(original:byte(0x11) + original:byte(0x12) * 256) end
     refresh_drop_cache(false)
     if not drop_cache.auto then return end
     local ok, p = pcall(packets.parse, 'incoming', original)
@@ -2973,10 +3387,16 @@ windower.register_event('incoming chunk', function(id, original)
             end
             return
         end
-        if next(drop_cache.ids) then schedule_sweep() end
+        if next(drop_cache.ids) or next(drop_cache.full) then schedule_sweep() end
         return
     end
-    if not p.Item or not drop_cache.ids[p.Item] or is_protected(p.Item) then return end
+    if not p.Item or is_protected(p.Item) then return end
+    if not drop_cache.ids[p.Item] then
+        -- drop_when_full: passed only when nearly full; anything else in
+        -- the pool with a nearly full bag = make room for it.
+        if drop_cache.dry or not sweep.nearly_full() then return end
+        if not drop_cache.full[p.Item] then schedule_sweep() return end
+    end
     if drop_cache.dry then
         local key = 'pass:' .. p.Item
         if not drop_cache.logged[key] or os.time() - drop_cache.logged[key] > 60 then
@@ -3372,6 +3792,8 @@ function M.help()
         '  //gh inv           - sell, drop, pop, send, rec, org, in that order (sell only in the Mog Garden)',
         '  //gh sell          - walk to the Green Thumb Moogle and sell: every action "sell" item in main inventory, and every action "save" item above its min_save (all bags counted; sold from main inventory) when it has no mail_to. PullFromBags = true items are pulled out of the other bags first',
         '  //gh drop          - drop every action "drop" item in main inventory (PullFromBags = true: pulled out of the other bags first) and pass them in the treasure pool. auto_drop (now ' .. flag(st.auto_drop ~= false) .. ') also does it by itself as they land / drop',
+        '  //gh drop list     - number what is in main inventory / the treasure pool (and recent drops) that is not on the drop list. //gh drop add <numbers or item name> = action "drop" from now on (every character) and drop it right away; save / send / ignore and Rare/Ex items need force at the end. //gh drop remove [item] = take it off again (no item = undo the last add)',
+        '  //gh drop full <numbers or item name> - keep the item\'s action, but drop it while farming (not in town / Mog House / Mog Garden) when main inventory has ' .. num(st.drop_full_free_slots, 5) .. ' or fewer free slots (settings.drop_full_free_slots); smallest stacks first, only as many as needed, never below min_save',
         '  //gh pop           - add every main-inventory item ItemTable.lua doesn\'t list yet with action "" (top of the file, to review): type guessed, mail_to guessed from its type, min_mail = stack size, min_save 0, store_bag blank, PullFromBags false',
         '  //gh send          - mail action "send" items to mail_to once there are min_mail in MAIN INVENTORY (other bags untouched unless the item has PullFromBags = true: then every bag counts and copies are pulled out first; min_save kept back); action "save" items with a mail_to mail what is above min_save instead of selling it. min_mail at stack size = full stacks only',
         '  //gh rec           - take everything out of the Delivery Box; while a round finds it full (8 stacks) it checks again, until the box comes back not full (max ' .. config.mail_receive_max_rounds .. ' rounds)',
@@ -3544,4 +3966,21 @@ end
     resources give item flags as a set of names, and tonumber() of it was
     nil -> 0, so No Delivery items were never caught before the Set (the
     game's BB answer still stopped them). GardenHelper v2.55.0.
+  v4.23.0 (2026-12-29) - //gh drop list / add / remove (Mark: put items
+    on the drop list while farming in Abyssea). list numbers what is in
+    main inventory, the treasure pool and the last 20 pool drops; add
+    takes numbers or a name (part of a name works for nearby items), sets
+    action = "drop" in the item table file, drops / passes it right away.
+    save / send / ignore and Rare/Ex items need "force". remove = back to
+    the earlier action; no name = undo the last add.
+  v4.24.0 (2026-12-29) - drop_when_full (Mark: drop some items only when
+    close to full and out farming, otherwise follow the item table). New
+    optional item field, set with //gh drop full <item>; dropped / passed
+    outside towns, Mog House and Mog Garden, with no GardenHelper run
+    going, at settings.drop_full_free_slots (5) or fewer free slots.
+    drop_was keeps the earlier action through a reload, so drop remove /
+    drop full put it back. Names match without punctuation ("phil stone").
+  v4.25.0 (2026-12-29) - //gh sell goes to the closest vendor by itself
+    (vendors.lua, GardenHelper v2.63.0): M.sell_disarm, M.vendor_arm and
+    state.shop_open for it. Selling itself is unchanged.
 ]]

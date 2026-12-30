@@ -50,7 +50,7 @@ local config, state = gh.config, gh.state
 local log, debug_log, error_log = gh.log, gh.debug_log, gh.error_log
 local res = require('resources')
 
-local M = {version = '1.8.0'}
+local M = {version = '1.9.0'}
 local STEPS = {'arrival', 'furrow', 'vein', 'grove', 'pond', 'net', 'flotsam', 'nodefert', 'sell', 'crystals', 'dinghy', 'books', 'gtmexit'}
 local FLAG_FILE = windower.addon_path .. 'data/fast.lua'
 local MSG_OBTAINED = 39163
@@ -153,6 +153,19 @@ local function release_client()
     windower.packets.inject_incoming(0x052, string.char(0x52, 0x04, 0, 0, 1, 0, 0, 0))
 end
 
+-- v1.9.0 (vendors.lua): never leave the player stuck "in an event" after
+-- a menu was answered for the client.
+function M.free_player()
+    local waited = 0
+    while waited < 1.5 do
+        local p = windower.ffxi.get_player()
+        if not p or p.status ~= 4 then return end
+        coroutine.sleep(0.25)
+        waited = waited + 0.25
+    end
+    release_client()
+end
+
 local function inject_choice(s, option, automated)
     note(string.format('%s: menu %s option %d%s', tostring(s.label), tostring(s.menu), option, automated and ' (automated)' or ''))
     local pkt = string.char(0x5B, 0x0A, 0, 0) .. le32(s.npc_id) .. le32(option) ..
@@ -224,6 +237,8 @@ local function open(npc_id, label, action, exit_option)
     local refused_at
     wait_until(function()
         if not s.waiting then return true end
+        -- v1.9.0: a plain shop NPC answers with its shop, no menu
+        if state.shop_open then s.kind = 'shop' return true end
         if (state.out_of_range_count or 0) ~= range0 then s.kind = 'out_of_range' return true end
         if #s.msgs > 0 and not refused_at then refused_at = os.clock() end
         if refused_at and os.clock() - refused_at > 0.5 then s.kind = 'message' return true end

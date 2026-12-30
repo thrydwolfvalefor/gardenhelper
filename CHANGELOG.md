@@ -4659,3 +4659,41 @@ time - GardenHelper's own changelog starts fresh below.
 - All `res.items` uses (GardenHelper.lua, inv.lua, fast.lua, greeter.lua, capture.lua) go through `ITEMS`. Item flags come back as Windower's set of names, plus `Mail to Account` (0x0010) for the mail check.
 - Garbage collection: `setpause 110` / `setstepmul 300`, a full collect 12s after each zone change and every 60s while idle, a small step every 60s during a run.
 - Release note: `itemdb.lua` must be in manifest.txt; `data/items_lite.dat` is not shipped (built in game).
+
+## v2.61.0 (2026-12-29) - Drop list from in game (Mark)
+
+- `//gh drop list` numbers what is in main inventory, the treasure pool and the last 20 pool drops that is not on the
+  drop list. `//gh drop add <numbers or item name>` sets action "drop" in the item table file and drops / passes it
+  right away. `//gh drop remove [item]` takes it off again (no item = undo the last add).
+- save / send / ignore and Rare/Ex items are only added with `force` at the end.
+- Works anywhere (Abyssea) and while another GardenHelper operation runs. inv.lua v4.23.0.
+- Backup: backup/GardenHelper v2.60.0, inv v4.22.0, CHANGELOG, CHANGELOG-inv, README (2026-12-29).
+
+## v2.62.0 (2026-12-29) - Drop only when the bag is nearly full (Mark)
+
+- `//gh drop full <numbers or item name>` marks an item `drop_when_full = true`: its action (sell / send / save ...) stays,
+  but out farming with `settings.drop_full_free_slots` (5) or fewer free slots it is dropped / passed to make room.
+  Smallest stacks first, only as many as needed, never below `min_save`. Needs `auto_drop = true`.
+- Not in towns, the Mog House or the Mog Garden, and not while a GardenHelper operation runs.
+- An item on the drop list goes back to the action it had: `drop_was` keeps it in the item table through a reload.
+- Item names match without punctuation ("phil stone" = Phil. Stone).
+- Backup: backup/GardenHelper v2.61.0, inv v4.23.0, CHANGELOG, CHANGELOG-inv, README (2026-12-29).
+
+## v2.63.0 (2026-12-29) - //gh sell finds the vendor itself (Mark)
+
+- Away from the Mog Garden `//gh sell` goes to the closest shop NPC in the zone, opens its shop by packet, sells, closes the
+  menu and drops "drop" items. Before, you had to talk to a vendor yourself.
+- New `vendors.lua`: 254 shop NPCs in 52 zones, plus every shop you open by hand (`data/vendors.lua`). No guild shops.
+- Within 12 yalms it walks straight; farther it uses AutoAttack's `aa nav` (around walls), or a straight walk without it.
+  A shop that doesn't open = the next closest, up to 3 (`vendor_straight_yalms`, `vendor_nav_seconds`, `vendor_max_tries`).
+- No vendor in the zone, or `//gh sell wait`: sells at the next shop you open, as before.
+- inv.lua v4.25.0, fast.lua v1.9.0. Release note: `vendors.lua` and `itemdb.lua` must be in manifest.txt.
+- Backup: backup/GardenHelper v2.62.0, inv v4.24.0, fast v1.8.0, CHANGELOG, CHANGELOG-inv, README (2026-12-29).
+
+## v2.64.0 (2026-12-30) - //gh full from anywhere (Mark)
+
+- `//gh full` / `//gh force` outside the Mog Garden: AutoAttack is stopped, its `aa nav` brings you to the Mog Garden, then the
+  pass runs. `//gh enter` does the same from any zone (`//gh enter home`: also from a Port zone far from the Dinghy).
+- Stuck for 45s = `aa nav` sent again (up to 4 times, AutoAttack loaded if needed); longest trip `nav_home_seconds` (420).
+- Other garden commands still only say you aren't there, so a typo can't end a farm.
+- Backup: backup/GardenHelper v2.63.0, CHANGELOG, README (2026-12-30).

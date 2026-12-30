@@ -1,6 +1,6 @@
 _addon.name = 'GardenHelper'
 _addon.author = 'Shadowhammer'
-_addon.version = '2.60.0'
+_addon.version = '2.64.0'
 _addon.language = 'english'
 _addon.commands = {'gardenhelper', 'gh'}
 
@@ -242,6 +242,10 @@ local config = {
     inventory_step_gap_seconds = 0.5,      -- pause between the inv steps (v2.39.0: was 2)
     org_move_delay_seconds = 0.8,          -- pause between item moves
     org_move_verify_seconds = 4,           -- wait for a move to show up before calling that bag unusable here
+    -- //gh sell away from the Mog Garden (vendors.lua, v2.63.0)
+    vendor_straight_yalms = 12,            -- up to this far: a straight walk; farther: AutoAttack's aa nav (walks around walls)
+    vendor_nav_seconds = 120,              -- longest aa nav walk to a vendor
+    vendor_max_tries = 3,                  -- a shop that doesn't open = try the next closest, up to this many
     sell_shop_open_timeout_seconds = 8,    -- after the menu keys, max wait for the moogle's shop to open
     sell_item_delay_seconds = 1,           -- max wait for the shop's "sold" answer per stack (inv v4.19.0; raise on slow connections)
     sell_item_min_gap_seconds = 0.25,      -- then this pause before the next stack
@@ -527,6 +531,7 @@ local config = {
     -- Entering the garden from a Port zone (Mog Dinghy within
     -- port_dinghy_max_distance) or the Mog House.
     zone_change_wait_seconds = 60,
+    nav_home_seconds = 420,        -- //gh full / //gh enter from anywhere (v2.64.0): longest AutoAttack "aa nav" trip to the Mog Garden
     port_dinghy_max_distance = 30,
     -- Mog House -> Mog Garden needs a one-time key mapping (the exit menu
     -- depends on quests): mog_house_exit_keys = e.g. {'down','down','enter'},
@@ -5435,21 +5440,83 @@ local function enter_garden_from_mog_house(zone)
     return ok and loaded
 end
 
+-- v2.64.0 (Mark: //gh full / //ml smart sent while Shadowhammer is out
+-- farming): AutoAttack stopped (farm, fight), then its "aa nav" to the Mog
+-- Garden from wherever you are (Warp Ring / Home Points / NPCs, several
+-- zones). Standing still 45s = sent again; the second time AutoAttack is
+-- loaded first in case it wasn't. Needs state.running. true = in the garden.
+state.nav_home = function()
+    local p = windower.ffxi.get_player()
+    if p and (p.status == 2 or p.status == 3) then
+        error_log('KO\'d - cannot travel to the Mog Garden.')
+        return false
+    end
+    log('Not in the Mog Garden (in ' .. zone_name((current_zone())) .. ') - stopping AutoAttack and travelling there (aa nav)...')
+    windower.send_command('aa stop')
+    if p and p.status == 1 then windower.send_command('input /attack off') end
+    coroutine.sleep(3)
+    if not state.running then return false end
+    state.expecting_zone = true
+    local limit = tonumber(config.nav_home_seconds) or 420
+    local t0, still, resends, last, count = os.clock(), 0, 0, nil, state.zone_change_count
+    windower.send_command('aa nav #z' .. MOG_GARDEN_ZONE_ID)
+    while state.running and not in_mog_garden() and os.clock() - t0 < limit do
+        coroutine.sleep(1)
+        local m = windower.ffxi.get_mob_by_target('me')
+        local moved = state.zone_change_count ~= count
+            or not m or not last or math.abs(m.x - last.x) + math.abs(m.y - last.y) > 0.3
+        count = state.zone_change_count
+        last = m and m.x and {x = m.x, y = m.y} or nil
+        still = moved and 0 or still + 1
+        if still >= 45 then
+            resends = resends + 1
+            if resends > 4 then break end
+            log('Still in ' .. zone_name((current_zone())) .. ' - sending aa nav again (' .. resends .. '/4)...')
+            if resends >= 2 then
+                windower.send_command('lua load autoattack')   -- "already loaded" is harmless
+                coroutine.sleep(8)
+            end
+            if not state.running then break end
+            windower.send_command('aa nav #z' .. MOG_GARDEN_ZONE_ID)
+            still = 0
+        end
+    end
+    local there = in_mog_garden()
+    if there and state.running then coroutine.sleep(2) end
+    windower.send_command('aa nav cancel')
+    state.expecting_zone = false
+    if not state.running then return false end
+    if not there then
+        error_log('aa nav did not get to the Mog Garden (still in ' .. zone_name((current_zone())) .. ') - is AutoAttack loaded? Go there by hand and try again.')
+        return false
+    end
+    log('In the Mog Garden - waiting for it to load...')
+    local ok, loaded = wait_for_entities_settled(nil)
+    return ok and loaded
+end
+
 -- Gets into the Mog Garden if not there: from a Port zone within
 -- port_dinghy_max_distance of the Dinghy (ignore_distance for //gh
--- enter), or the Mog House. Needs state.running.
-local function ensure_in_mog_garden(ignore_distance)
+-- enter), or the Mog House. nav_ok (v2.64.0) = from anywhere else too, with
+-- AutoAttack's aa nav (state.nav_home). Needs state.running.
+local function ensure_in_mog_garden(ignore_distance, nav_ok)
     local zone, mog_house = current_zone()
     if zone == MOG_GARDEN_ZONE_ID then
         return true
     end
     if mog_house then
+        if nav_ok and #config.mog_house_exit_keys == 0 then return state.nav_home() end
         return enter_garden_from_mog_house(zone)
     end
     local key = PORT_DINGHY_KEYS[zone]
     if key and ENTITIES[key] then
         local d = distance_to_id(ENTITIES[key].id)
-        if ignore_distance or (d and d <= config.port_dinghy_max_distance) then
+        local near = d and d <= config.port_dinghy_max_distance
+        if not near and nav_ok then
+            if state.nav_home() then return true end
+            if not state.running or not ignore_distance or (current_zone()) ~= zone then return false end
+        end
+        if ignore_distance or near then
             -- Books due and already in a Port zone: do them here first.
             if config.books_first_from_port and PORT_SKIPPER_KEYS[zone] and BOOKS.due() then
                 log('Books: already in ' .. zone_name(zone) .. ' and today\'s book check is due - doing it here before entering the Mog Garden.')
@@ -5467,6 +5534,7 @@ local function ensure_in_mog_garden(ignore_distance)
         error_log('In ' .. zone_name(zone) .. ' but ' .. (d and (string.format('%.0f', d) .. ' yalms') or 'too far') .. ' from the Mog Dinghy (auto-entry limit ' .. config.port_dinghy_max_distance .. ' yalms). Get closer, or use //gh enter.')
         return false
     end
+    if nav_ok then return state.nav_home() end
     error_log('Not in the Mog Garden (in ' .. zone_name(zone) .. ') - this command needs the Mog Garden, a Port zone next to the Mog Dinghy, or the Mog House.')
     return false
 end
@@ -5652,6 +5720,8 @@ load_module('fast.lua')
 GH.update = load_module('Update.lua')
 -- v2.54.0: //gh buy shank1 (greeter.lua) - on state for the same reason.
 state.greeter = load_module('greeter.lua')
+-- v2.63.0: //gh sell at the closest vendor (on state: 200-local limit)
+state.vendors = load_module('vendors.lua')
 
 -- Commands that never touch a garden entity: no arrival wait, no "must
 -- be in the Mog Garden" check. Same for these first arguments.
@@ -5925,8 +5995,7 @@ local function garden_command(...)
     local command = args[1] and args[1]:lower() or ''
     local sub = args[2] and args[2]:lower() or nil
 
-    -- //gh sell outside the Mog Garden is a vendor sale (prep now, sell at
-    -- the next NPC shop), and //gh sell cancel never needs the garden - so
+    -- //gh sell outside the Mog Garden is a vendor sale (vendors.lua), and //gh sell cancel never needs the garden - so
     -- neither goes through the garden-entry check. In the garden it still
     -- gets the arrival wait before walking to the Green Thumb Moogle.
     local vendor_sell = command == 'sell' and (not in_mog_garden() or sub == 'cancel' or sub == 'clear' or sub == 'stop')
@@ -5936,7 +6005,8 @@ local function garden_command(...)
         if not in_mog_garden() then
             if busy() then return end
             state.running = true
-            local entered = ensure_in_mog_garden(false)
+            -- only full / force travel: a typo must not end a farm
+            local entered = ensure_in_mog_garden(false, command == 'full' or command == 'force')
             state.running = false
             if not entered then return end
         end
@@ -6092,7 +6162,8 @@ local function garden_command(...)
 
     elseif command == 'sell' then
         -- Mog Garden: walk to the Green Thumb Moogle and sell. Anywhere
-        -- else: prep the sale and sell at the next NPC shop opened. Ends with "SellResult: DONE / FAILED / BUSY / DISABLED /
+        -- else: go to the closest vendor and sell there (vendors.lua); none
+        -- around, or //gh sell wait = sell at the next shop you open. Ends with "SellResult: DONE / FAILED / BUSY / DISABLED /
         -- READY (waiting for a shop) / CANCELLED".
         if sub == 'cancel' or sub == 'clear' or sub == 'stop' then
             if INV.vendor_cancel() then
@@ -6107,6 +6178,13 @@ local function garden_command(...)
             log('Selling is off (config.sell_junk_enabled, or sell = false in characters.lua).')
             log('SellResult: DISABLED')
         elseif not in_mog_garden() then
+            if sub ~= 'wait' then
+                state.running = true
+                local result = state.vendors.sell(INV) or 'FAILED'
+                state.running = false
+                log('SellResult: ' .. result)
+                return
+            end
             state.running = true
             local units, err = INV.vendor_prepare()
             state.running = false
@@ -6267,7 +6345,9 @@ local function garden_command(...)
         -- Prints "EnterGardenResult: OK/FAILED" (for scripts/other addons).
         if busy() then return end
         state.running = true
-        local ok = ensure_in_mog_garden(true)
+        -- v2.64.0: from any zone; //gh enter home = aa nav in a Port zone
+        -- too when the Dinghy isn't close (MuleLogger, //ml smart)
+        local ok = ensure_in_mog_garden(true, sub == 'home' or not PORT_DINGHY_KEYS[(current_zone())])
         state.running = false
         log('EnterGardenResult: ' .. (ok and 'OK' or 'FAILED'))
 
@@ -6287,6 +6367,11 @@ local function garden_command(...)
 
     elseif command == 'status' then
         show_garden_status()
+
+    elseif INV.is_drop_edit(args) then
+        -- //gh drop list / add / full / remove (inv.lua): edits the drop
+        -- list only, so it also works while something else is running.
+        INV.drop_edit(args)
 
     elseif INV.is_command(command) then
         -- //gh inv / pop / send / rec / org (inv.lua). 'auto' (scripts)
@@ -7333,4 +7418,27 @@ v2.60.0 (2026-12-28) - leaner: items from disk, tighter garbage collection
       after every zone change, every 60s while idle, a small step every
       60s during a run. Before, GardenHelper only collected inside //gh
       memory.
+v2.61.0 (2026-12-29) - //gh drop list / add / remove (Mark: a way to add
+      items to the item table while farming in Abyssea so GardenHelper
+      drops them). inv.lua v4.23.0; works anywhere, also while another
+      operation runs. Backup: backup/GardenHelper v2.60.0, inv v4.22.0,
+      CHANGELOG, CHANGELOG-inv, README (2026-12-29).
+v2.62.0 (2026-12-29) - //gh drop full <item> (Mark: drop some items only
+      when close to full and out farming, otherwise follow the item table).
+      inv.lua v4.24.0, item field drop_when_full, setting
+      drop_full_free_slots (5). Backup: backup/GardenHelper v2.61.0, inv
+      v4.23.0, CHANGELOG, CHANGELOG-inv, README (2026-12-29).
+v2.63.0 (2026-12-29) - //gh sell away from the garden does it all (Mark:
+      find the closest vendor, open the buy/sell menu, sell). New
+      vendors.lua: 254 shop NPCs in 52 zones plus every shop opened by hand
+      (data/vendors.lua). Close by = straight walk, farther = AutoAttack's
+      aa nav. //gh sell wait = the old way (sell at the next shop you
+      open). inv.lua v4.25.0, fast.lua v1.9.0. Backup: backup/GardenHelper
+      v2.62.0, inv v4.24.0, fast v1.8.0, CHANGELOG, README (2026-12-29).
+v2.64.0 (2026-12-30) - //gh full from anywhere (Mark: "we need to navigate
+      shadow back to the mog garden first"). Not in the garden: AutoAttack
+      is stopped and its aa nav brings you there, then the pass runs.
+      //gh enter does the same from any zone. Other garden commands still
+      only say so (a typo must not end a farm). config nav_home_seconds.
+      Backup: backup/GardenHelper v2.63.0, CHANGELOG, README (2026-12-30).
 ]]

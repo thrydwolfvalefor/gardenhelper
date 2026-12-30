@@ -299,3 +299,19 @@ History of inv.lua v1.0.0 - v1.2.0 (while it lived in the MuleLogger folder). It
 - `M.before_rec`: a function the host sets runs once right before the rec step (GardenHelper v2.45.0: RoE + Unity
   chat between mail send and rec). Cleared when used; no rec step = left for the host to run.
 - Backup: backup/inv v4.20.0 2026-12-01.lua, backup/CHANGELOG-inv v4.20.0 2026-12-01.md.
+
+## v4.23.0 (2026-12-29) - //gh drop list / add / remove (Mark)
+
+- Puts items on the drop list from in game; see GardenHelper v2.61.0 in CHANGELOG.md.
+- Backup: backup/inv v4.22.0 2026-12-29.lua, backup/CHANGELOG-inv v4.22.0 2026-12-29.md.
+
+## v4.24.0 (2026-12-29) - drop_when_full (Mark)
+
+- New optional item fields `drop_when_full`, `drop_was`; setting `drop_full_free_slots`; `//gh drop full`. See GardenHelper
+  v2.62.0 in CHANGELOG.md.
+- Backup: backup/inv v4.23.0 2026-12-29.lua, backup/CHANGELOG-inv v4.23.0 2026-12-29.md.
+
+## v4.25.0 (2026-12-29) - Hooks for vendors.lua (Mark)
+
+- `M.sell_disarm`, `M.vendor_arm`, `state.shop_open` - see GardenHelper v2.63.0 in CHANGELOG.md. Selling is unchanged.
+- Backup: backup/inv v4.24.0 2026-12-29.lua.

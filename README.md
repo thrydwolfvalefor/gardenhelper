@@ -140,7 +140,7 @@ modules = {
 | `//gh status` | One line per module from saved data, incl. node fertilizer, crystals, books, mail and inventory. |
 | `//gh duecheck` | Read-only: does anything need doing? Prints `DueCheckResult: ACTION_NEEDED` or `NOT_DUE next_epoch=<t>`. |
 | `//gh loaded` | The garden-loaded check on demand: normal arrival wait, then settarget the Green Thumb Moogle, hold 1s, Escape, settarget again right away, hold 1s. Prints `GardenLoadedResult: OK / FAILED / NOTGARDEN / BUSY`. (v2.18.0) |
-| `//gh enter` | Into the Mog Garden from a Port zone (Mog Dinghy). From the Mog House it needs `mog_house_exit_keys` set in config. Prints `EnterGardenResult: OK/FAILED`. |
+| `//gh enter` | Into the Mog Garden from a Port zone (Mog Dinghy). From any other zone (v2.64.0) AutoAttack is stopped and its `aa nav` goes there; `//gh full` does the same. From the Mog House it needs `mog_house_exit_keys` set in config. Prints `EnterGardenResult: OK/FAILED`. |
 
 ### One module
 
@@ -252,8 +252,12 @@ change one by hand, use `reset` (or `done`).
 
 | Command | What it does |
 |---|---|
-| `//gh sell` | **In the Mog Garden:** walks to the Green Thumb Moogle and sells. **Anywhere else:** preps the items (`SellResult: READY`) and sells the moment you open any NPC vendor's shop; `//gh sell cancel` calls it off. Sells every `"sell"` item in main inventory, plus `"save"` items above their `min_save` that have no `mail_to`. Items with `PullFromBags = true` are pulled out of the other bags first. Then drops `"drop"` items. |
+| `//gh sell` | **In the Mog Garden:** walks to the Green Thumb Moogle and sells. **Anywhere else:** goes to the closest shop NPC in the zone, opens its shop and sells. No vendor there (or `//gh sell wait`): sells the moment you open any NPC vendor's shop (`SellResult: READY`); `//gh sell cancel` calls it off. Farther than 12 yalms it walks with AutoAttack's `aa nav`. Sells every `"sell"` item in main inventory, plus `"save"` items above their `min_save` that have no `mail_to`. Items with `PullFromBags = true` are pulled out of the other bags first. Then drops `"drop"` items. |
 | `//gh drop` | Drops every `"drop"` item in main inventory (`PullFromBags = true`: pulled out of the other bags first) and passes them in the treasure pool. |
+| `//gh drop list` | Numbers what is in main inventory, the treasure pool and recent pool drops that is not on the drop list yet. |
+| `//gh drop add <numbers or item>` | Puts items on the drop list while you farm, e.g. `//gh drop add 1 3` or `//gh drop add lizard egg`: action `"drop"` in the item table (every character), dropped / passed right away (needs `auto_drop = true`). `"save"`, `"send"`, `"ignore"` and Rare/Ex items need `force` at the end. |
+| `//gh drop full <numbers or item>` | Keeps the item's normal action, but drops / passes it while you're out farming (not in a town, Mog House or Mog Garden) with 5 or fewer free slots in main inventory (`drop_full_free_slots` in the item table's settings). Smallest stacks first, only as many as needed, never below `min_save`. |
+| `//gh drop remove [item]` | Takes an item off the drop list again; no item = undo the last add. |
 | `//gh pop` | Adds every main-inventory item that isn't in `ItemTable.lua` yet, with a blank action, at the top of the file for you to review. Nothing is done with blank-action items. |
 | `//gh send` | Mails `"send"` items to their `mail_to` once you have `min_mail` of them in main inventory. Other bags are left alone (they can hold stock for other characters) unless the item has `PullFromBags = true`. |
 | `//gh rec [force]` | Takes everything out of the Delivery Box (gil too). |
